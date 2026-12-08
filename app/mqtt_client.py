@@ -19,7 +19,7 @@ def on_connect(client, userdata, flags, reason_code, properties):
     
     # 구독. door와 vent가 QoS 1로 보내기 때문에 최대 QoS를 1까지 받음
     client.subscribe(topic, qos=1)
-    log.info("접속 성공, 구독: %s", topic)
+    log.info("접속 성공, 구독: %s (이전 세션 유지: %s)", topic, flags.session_present)
 
 
 def on_disconnect(client, userdata, flags, reason_code, properties):
@@ -50,8 +50,10 @@ def on_message(client, userdata, msg):
     userdata["loop"].call_soon_threadsafe(userdata["queue"].put_nowait, item)
 
 def start(loop, queue):
-    # 클라이언트 객체 생성. userdata: 콜백마다 넘겨받는 보따리 (asyncio 루프와 우편함)
-    client = mqtt.Client(CallbackAPIVersion.VERSION2, userdata={"loop": loop, "queue": queue})
+    # 고정 이름 + clean_session=False: 앱이 꺼져 있는 동안 온 메시지를 브로커가 보관해 둠 (DESIGN-NOTE)
+    client_id = "app-" + config.PREFIX.rsplit("/", 1)[-1]
+    client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=False,
+                         userdata={"loop": loop, "queue": queue})
 
     # 호출부호 bridge와 비밀번호. Connect 패킷의 username/passward 칸
     client.username_pw_set(config.MQTT_USER, config.MQTT_PW)

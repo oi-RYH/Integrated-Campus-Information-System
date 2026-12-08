@@ -1,0 +1,49 @@
+"""SQLite 저장. MainThread(asyncio)에서만 쓴다 — DESIGN-NOTE III-1."""
+import json
+import logging
+import sqlite3
+
+import config
+
+log = logging.getLogger("db")
+conn = None
+
+# 처음이면 표를 만들고 재시작이면 이미 있는 표 그대로 사용
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS readings (
+    device_id   TEXT    NOT NULL,
+    seq         INTEGER NOT NULL,
+    ts          INTEGER NOT NULL,
+    received_at INTEGER NOT NULL,
+    data        TEXT    NOT NULL,
+    UNIQUE (device_id, seq)
+);
+"""
+
+
+def open_db():
+    global conn
+    conn = sqlite3.connect(config.DB_PATH)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.executescript(SCHEMA)
+    n = conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
+    log.info("DB 열림 %s (readings %d건)", config.DB_PATH, n)
+
+
+def close_db():
+    if conn is not None:
+        conn.close()
+
+
+# 토픽의 device_id를 받음.
+def insert_reading(device_id, msg, received_at):
+    """새로 저장했으면 True, 같은 (device_id, seq)가 이미 있으면 False."""
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO readings (device_id, seq, ts, received_at, data) VALUES (?, ?, ?, ?, ?)",
+        (device_id, msg["seq"], msg["ts"], received_at, json.dumps(msg["data"], ensure_ascii=False)),
+    )
+    conn.commit()
+
+    # 실제로 들어갔으면 1, UNIQUE에 막혔으면 0. 중복 개수 셀 수 있음
+    return cur.rowcount == 1
