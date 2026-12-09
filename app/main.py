@@ -5,6 +5,7 @@ import signal
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 import alerts
 import api
@@ -78,3 +79,5 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Integrated Campus Information System", lifespan=lifespan)
 app.include_router(api.router)       # /api/v1 아래의 모든 경로 (api.py)
+# 웹 화면(정적 파일). API 경로를 먼저 등록하고 마지막에 붙임: "/"는 남은 모든 주소를 받기 때문
+app.mount("/", StaticFiles(directory="static", html=True), name="static")

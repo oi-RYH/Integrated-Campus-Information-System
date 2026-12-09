@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>교육기관 통합 정보 시스템</title>
+<meta name="theme-color" content="#f4ebe0">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='8' fill='%23fcdcbd' stroke='%231d1b18' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+<header class="bar">
+  <div class="container bar-in">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">IC</span>
+      <span class="brand-text"><h1>교육기관 통합 정보 시스템</h1><span class="sub">스마트 캠퍼스 센서 대시보드</span></span>
+    </div>
+    <!-- 로그인한 뒤에만 보임 -->
+    <div class="who" id="who" hidden>
+      <span class="account" id="who-name"></span>
+      <button class="btn btn-quiet" type="button" id="logout">로그아웃</button>
+    </div>
+  </div>
+</header>
+
+<main class="container" id="main">
+  <!-- 화면 1: 로그인 -->
+  <div id="view-login" hidden>
+    <form class="login" id="login-form">
+      <h2>로그인</h2>
+      <label>아이디
+        <input id="username" autocomplete="username" required>
+      </label>
+      <label>비밀번호
+        <input id="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p class="error" id="login-error" role="alert"></p>
+      <button class="btn" id="login-button">들어가기</button>
+    </form>
+  </div>
+
+  <!-- 화면 2: 대시보드 -->
+  <div id="view-dash" hidden>
+    <p class="notice" id="rooms-note" role="status" hidden></p>
+    <section class="rooms" id="rooms" aria-label="방별 현황"></section>
+  </div>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
