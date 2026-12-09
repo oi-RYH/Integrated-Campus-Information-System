@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api/v1")
 
 LIMIT_DEFAULT = 1000
 LIMIT_MAX = 10000
+INT_MAX = 2 ** 63 - 1     # SQLite 정수 한계. 이보다 큰 값은 DB 오류(500) 대신 422로 거절
 
 
 class LoginBody(BaseModel):
@@ -56,21 +57,24 @@ async def list_devices(user: dict = Depends(auth.current_user)):
 
 
 def _parse_cursor(cursor):
-    """커서 = 앞 페이지의 마지막 seq. 숫자가 아니면 422."""
+    """커서 = 앞 페이지의 마지막 seq. 숫자가 아니거나 범위를 벗어나면 422."""
     try:
-        return int(cursor)
+        v = int(cursor)
     except ValueError:
         try:
-            return float(cursor)
+            v = float(cursor)
         except ValueError:
-            raise HTTPException(status_code=422, detail="cursor 형식이 잘못되었습니다")
+            v = None
+    if v is None or v != v or abs(v) > INT_MAX:       # v != v 는 NaN
+        raise HTTPException(status_code=422, detail="cursor 형식이 잘못되었습니다")
+    return v
 
 
 @router.get("/readings")
 async def list_readings(
     device_id: str,
-    from_: int | None = Query(default=None, alias="from"),      # from은 파이썬 예약어라 이름을 바꿔 받음
-    to: int | None = None,
+    from_: int | None = Query(default=None, alias="from", ge=-INT_MAX, le=INT_MAX),      # from은 파이썬 예약어라 이름을 바꿔 받음
+    to: int | None = Query(default=None, ge=-INT_MAX, le=INT_MAX),
     limit: int = Query(default=LIMIT_DEFAULT, ge=1, le=LIMIT_MAX),
     cursor: str | None = None,
     user: dict = Depends(auth.current_user),
@@ -94,8 +98,8 @@ async def list_readings(
 
 @router.get("/alerts")
 async def list_alerts(
-    from_: int | None = Query(default=None, alias="from"),
-    to: int | None = None,
+    from_: int | None = Query(default=None, alias="from", ge=-INT_MAX, le=INT_MAX),
+    to: int | None = Query(default=None, ge=-INT_MAX, le=INT_MAX),
     user: dict = Depends(auth.current_user),
 ):
     return {"items": [

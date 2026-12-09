@@ -65,7 +65,10 @@ def on_reading(device_id, kind, data, t, emit=True):
             if st["open_since"] is None:        # 이미 열려 있으면 열린 시각을 바꾸지 않음
                 st["open_since"], st["alerted"] = t, False
         else:
-            st["open_since"] = None             # 닫히면 구간 끝. 경보는 on_tick이 시간으로 냄
+            # 120초를 넘겨 닫혔는데 점검(0.5초 주기)이 아직 못 본 경우: 닫히는 메시지에서 바로 경보
+            if emit and st["open_since"] is not None and not st["alerted"] and t - st["open_since"] >= DOOR_OPEN_MS:
+                _emit("door_open_long", device_id, st["open_since"] + DOOR_OPEN_MS, "문 열림 120초 경과")
+            st["open_since"] = None             # 닫히면 구간 끝. 보통의 경보는 on_tick이 시간으로 냄
         return
 
     if kind not in ALERT_TYPE:

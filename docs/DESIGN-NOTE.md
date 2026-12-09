@@ -11,14 +11,14 @@
 | readings | 측정 메시지 1개 | 추가만 (기록) | device_id · seq · ts · received_at · data |
 | devices | 기기 1대 | 덮어쓰기 (현재 상태) | device_id · type · room · last_status · last_seen · status |
 | alerts | 경보 구간 1개 | 추가 | alert_id · type · device_id · room · started_at · created_at · message |
-| commands | 환기 명령 1건 | 추가 (10분간 재사용) | cmd_id · device_id · action · idempotency_key · result · state · created_at |
+| commands | 환기 명령 1건 | 추가 (10분간 재사용) | cmd_id · device_id · action · idem_key · result · state · created_at |
 
 ### 2. Network Segments
 
 | # | 구간 | 거는 쪽 | 프로토콜 | 포트 | 상대를 찾는 이름 | 인증 | 고장 시 증상 |
 |---|---|---|---|---|---|---|---|
 | 1 | sim ↔ mosquitto | sim | MQTT | 1883 | mosquitto (내부 DNS) | sim 계정 · ACL: 측정값 · status · ack 쓰기, cmd 받기 | 갑자기 끊김 → LWT로 offline / 데이터만 멈춤 → 30초 뒤 stale / 인증 실패 → 기기가 목록에 없음 |
-| 2 | app ↔ mosquitto | app | MQTT | 1883 | mosquitto (내부 DNS) | bridge 계정 · ACL: 전부 읽기, cmd만 쓰기 | 기기는 정상인데 30초 뒤 모든 기기 동시에 stale, 명령 failed. 재접속 시 retain status로 회복 |
+| 2 | app ↔ mosquitto | app | MQTT | 1883 | mosquitto (내부 DNS) | bridge 계정 · ACL: 전부 읽기, cmd만 쓰기 | 기기는 정상인데 30초 뒤 모든 기기 동시에 stale, 명령 failed. 재접속 뒤 데이터 수신으로 회복 (쌓여 있던 QoS 1 메시지는 즉시, 그 밖은 기기 보고 주기 안) |
 | 3 | 브라우저 → app (REST) | 브라우저 | HTTP | 8000 (호스트 공개) | localhost | 로그인 → JWT Bearer 헤더 (1시간) · viewer 조회, manager 조회 + 명령 | 페이지 안 열림 · Connection refused / 토큰 만료 시 401 |
 | 4 | 브라우저 → app (SSE) | 브라우저 | HTTP (SSE) | 8000 (호스트 공개) | localhost | JWT를 ?token= 쿼리로 | 숫자가 멈추지만 새로고침하면 최신값. 자동 재접속, 토큰 만료면 401 반복 |
 | 5 | 채점기 → mosquitto | 채점기 | docker exec → MQTT | 1883 (컨테이너 안) | 127.0.0.1 | Docker 권한 + grader 계정 · ACL: 전부 읽기만 | 채점기가 원본을 못 받음 → 데이터 품질 · 경보 0점 |
@@ -42,7 +42,7 @@
     stale
     3. else 
     online (status를 아직 못 받았어도 데이터가 오면 online)
-- 계산 시점: status 수신, 데이터 수신, 0.5초 점검. 결과가 저장된 상태와 다를 때만 DB 갱신 + SSE status 전송
+- 계산 시점: status 수신, 데이터 수신, 0.5초 점검. status · 데이터 수신 때는 매번 DB 갱신(last_status · last_seen 기록), 0.5초 점검은 상태가 바뀐 기기만 DB 갱신. SSE status 전송은 상태가 바뀔 때만
 - 이유:
     - 계약 표와 1:1 일치시키기 위함.
     - 데이터가 offline 뒤에 도착(QoS 1 재전송, clash 고장)해도 offline 풀리지 않음. 복귀는 status online으로만
@@ -218,6 +218,7 @@
 - 경보를 내는 시점:
     - 조건을 만족하는 첫 메시지를 처리하는 즉시 (기다리거나 모으지 않음) → 계약 30초, 수업 목표 28초 대비 수 ms
     - door는 0.5초 주기 점검으로 120초 경과를 확인
+    - 120초를 넘긴 직후 점검보다 closed가 먼저 오면, 그 closed 메시지에서 경보를 냄 (점검 주기 0.5초 사이에 닫히는 경우를 놓치지 않기 위함)
 - 입력: 입력 검증(II-6)을 통과하고 중복이 아닌(II-3) 메시지만. 범위 밖 값 · 같은 seq 재수신으로는 경보가 나지 않음
 - 조건에 필요한 값이 없는 메시지: 조건을 만족하지 않은 것으로 봄 (구간을 끝냄). 키트 규칙 파일과 같은 처리
 - room: devices 표의 방(status 토픽 기준, II-5)
