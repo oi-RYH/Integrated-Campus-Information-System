@@ -326,6 +326,9 @@
     - from · to: received_at 기준, 양 끝 포함
     - 없는 device_id → 404, device_id 누락 · limit 범위 밖(1~10000) · 숫자 아닌 from · to · cursor → 422
 - /alerts: from · to는 created_at 기준, 만든 순서(alert_id 번호순)
+- /meta (계약에 없는 추가 경로, viewer · manager): {"prefix": ...} 반환. 화면 위 막대에 prefix를 표시하는 용도
+    - 이유: 브라우저는 학번을 몰라 prefix를 계산할 수 없음. 계약 머리말이 문서에 없는 추가 API를 자유로 둠
+    - 버린 대안: 로그인 응답에 prefix 필드 추가(계약이 정한 응답의 모양이 바뀜), index.html에 값 끼워 넣기(로그인 전에도 노출 · 정적 파일 서빙 방식 변경)
 - 오류 본문은 모두 JSON ({"detail": ...})
 - 실측: imu 10000건 한 페이지 172ms, power 10000건 한도 27ms
 - 한계: 큰 조회가 도는 동안(최대 약 0.2초) 같은 스레드의 메시지 처리가 잠깐 밀림. received_at은 무전기 스레드에서 먼저 찍으므로 시각 기록에는 영향 없음

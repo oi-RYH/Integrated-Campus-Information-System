@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 import auth
 import commands
+import config
 import db
 import devices
 import events
@@ -73,6 +74,12 @@ def _parse_cursor(cursor):
     if v is None or v != v or abs(v) > INT_MAX:       # v != v 는 NaN
         raise HTTPException(status_code=422, detail="cursor 형식이 잘못되었습니다")
     return v
+
+
+@router.get("/meta")
+async def meta(user: dict = Depends(auth.current_user)):
+    # 계약에 없는 추가 경로: 화면이 MQTT 토픽 prefix를 보여 주려고 씀 (브라우저는 학번을 모름)
+    return {"prefix": config.PREFIX}
 
 
 @router.get("/readings")

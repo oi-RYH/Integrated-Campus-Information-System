@@ -1,6 +1,6 @@
 /* 교육기관 통합 정보 시스템 — 대시보드 (브라우저에서 실행)
    13a: 로그인 · 토큰 보관 · 로그아웃
-   13b: 기기 목록을 받아 방마다 표로 보여 줌 */
+   13b: 기기 목록을 받아 방마다 표로 보여 줌 · 위 막대에 토픽 prefix */
 
 const API = "/api/v1";              // 같은 주소(origin)의 API라서 CORS 설정이 필요 없음
 const KEY = "icis.session";         // sessionStorage 이름표
@@ -51,6 +51,7 @@ function enterDashboard(list) {
   show("dash");
   if (list) renderDevices(list);
   else loadDevices();
+  loadPrefix();
   clearInterval(timers.poll);
   clearInterval(timers.tick);
   timers.poll = setInterval(loadDevices, POLL_MS);   // 13c에서 실시간 수신(SSE)으로 바꿀 자리
@@ -100,6 +101,19 @@ function note(text, retry) {
     button.type = "button";
     button.addEventListener("click", loadDevices);
     box.append(button);
+  }
+}
+
+/* 위 막대의 prefix: 브라우저는 학번을 모르므로 서버에 물어봄. 못 받아도 나머지 화면은 그대로 씀 */
+async function loadPrefix() {
+  try {
+    const res = await api("/meta");
+    if (!res.ok) return;
+    const chip = $("prefix");
+    chip.textContent = (await res.json()).prefix;
+    chip.hidden = false;
+  } catch {
+    /* 401이면 api()가 이미 로그인 화면으로 보냄 */
   }
 }
 
