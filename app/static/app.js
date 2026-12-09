@@ -3,7 +3,8 @@
    13b: 기기 목록을 받아 방마다 표로 보여 줌 · 위 막대에 토픽 prefix
    13c: 실시간 값(SSE) · 수신 시각 · 작은 그래프
    13d: 경보 표(5건씩) · 경보가 난 기기 줄 표시
-   13e: manager만 보이는 환풍기 단추 */
+   13e: manager만 보이는 환풍기 단추
+   13g: 구성도 위로 실제 이벤트가 쪽지로 지나감 (그리기는 scene.js) */
 
 const API = "/api/v1";              // 같은 주소(origin)의 API라서 CORS 설정이 필요 없음
 const KEY = "icis.session";         // sessionStorage 이름표
@@ -52,6 +53,7 @@ function show(view) {
 function enterDashboard(list) {
   $("who-name").textContent = `${session.username} (${session.role})`;
   show("dash");
+  startScene();
   if (list) renderDevices(list);
   else loadDevices();
   loadPrefix();
@@ -418,6 +420,7 @@ function onReading(event) {
   const row = rows.get(item.device_id);
   if (!row) { loadDevices(); return; }      // 처음 보는 기기: 목록을 새로 받아 표에 넣음
   row.seen = Date.now();
+  flowReading();
   if (!row.busy) row.hint = null;           // 실제 측정값이 왔으니 응답으로 추측한 상태는 버림
   addPoints(row, [item]);
   dirty.add(row);
@@ -440,6 +443,32 @@ function onStatus(event) {
   if (!row) { loadDevices(); return; }
   row.device.status = item.status;
   paintStatus(row);
+  if (item.status !== "online" && item.status in STATUS_KO) scene.badge("sim", `${item.device_id} ${STATUS_KO[item.status]}`);
+}
+
+/* ── 구성도 ───────────────────────────────────────────────
+   쪽지는 "방금 이런 일이 있었다"를 다시 보여 주는 그림임: 브라우저가 이벤트를 받은 순간에 sim에서 출발시킴
+   (실제 메시지는 그 전에 이미 sim → mosquitto → app → DB를 지나 화면에 도착해 있음) */
+const FLOW_GAP_MS = 300;              // 측정값 쪽지는 0.3초에 하나까지만 그림 (값이 몰려와도 화면이 밀리지 않게)
+let scene = null;
+let flowAt = 0;
+
+function startScene() {
+  if (!scene) scene = createScene($("scene"));
+  syncPause();
+}
+
+function syncPause() {
+  $("pause").setAttribute("aria-pressed", String(scene.paused));
+  $("pause").textContent = scene.paused ? "흐름 재생" : "흐름 멈춤";
+}
+
+function flowReading() {
+  const now = Date.now();
+  if (now - flowAt < FLOW_GAP_MS) return;
+  flowAt = now;
+  scene.send(["sim-broker", "broker-app", "app-db"], "reading");             // 받아서 장부에 적고
+  setTimeout(() => scene.send(["app-browser"], "push", 500), 1300);         // 화면으로 내보냄
 }
 
 /* ── 환풍기 명령 (manager) ───────────────────────────────────
@@ -461,6 +490,7 @@ async function sendCommand(row) {
   row.noteUntil = 0;
   row.note = "명령 보내는 중";
   paintValue(row);
+  scene.send(["browser-app", "app-broker", "broker-sim"], "cmd", 450);        // 명령이 가는 길
   try {
     const res = await api(`/devices/${encodeURIComponent(row.device.device_id)}/commands`, {
       method: "POST",
@@ -471,6 +501,8 @@ async function sendCommand(row) {
       const body = await res.json();
       row.note = RESULT_KO[body.result] || body.result;
       if (body.state) row.hint = body.state;
+      if (body.result === "acked") scene.send(["sim-broker", "broker-app", "app-browser"], "ack", 450);   // ack가 돌아오는 길
+      if (body.result === "failed") scene.badge("sim", "응답 없음");
     } else {
       row.note = res.status === 403 ? "권한이 없습니다" : `명령 실패 (${res.status})`;
     }
@@ -546,6 +578,8 @@ function onAlert(event) {
   if (alerts.has(a.alert_id)) return;
   alerts.set(a.alert_id, a);
   renderAlerts(a.alert_id);           // 다른 쪽을 보고 있으면 그 쪽에 그대로 두고 건수만 늘어남
+  scene.send(["sim-broker", "broker-app", "app-browser"], "alert");
+  scene.badge("app", `경보 ${a.type}`);
   const row = rows.get(a.device_id);
   if (row) {
     row.alarmUntil = Date.now() + ALARM_MARK_MS;
@@ -588,6 +622,7 @@ async function onLogin(event) {
 async function start() {
   $("login-form").addEventListener("submit", onLogin);
   $("logout").addEventListener("click", () => logout());
+  $("pause").addEventListener("click", () => { scene.setPaused(!scene.paused); syncPause(); });
   $("pg-prev").addEventListener("click", () => { alertPage--; renderAlerts(); });
   $("pg-next").addEventListener("click", () => { alertPage++; renderAlerts(); });
   loadSession();

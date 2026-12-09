@@ -44,6 +44,17 @@
 
   <!-- 화면 2: 대시보드 -->
   <div id="view-dash" hidden>
+    <div class="lead-row">
+    <section class="flow" aria-labelledby="flow-h">
+      <div class="flow-hd">
+        <h2 id="flow-h">지금 일어나는 일</h2>
+        <ul class="legend">
+          <li><i class="sw sw-reading"></i>측정값</li><li><i class="sw sw-alert"></i>경보</li><li><i class="sw sw-cmd"></i>명령</li><li><i class="sw sw-ack"></i>ack</li><li><i class="sw sw-push"></i>화면 전송</li>
+        </ul>
+        <button class="btn btn-quiet" type="button" id="pause" aria-pressed="false">흐름 멈춤</button>
+      </div>
+      <svg id="scene" class="diagram" role="img" aria-label="시스템 구성도: 건물의 센서(sim)에서 mosquitto, app을 거쳐 DB와 브라우저로 이어지는 길"></svg>
+    </section>
     <section class="alerts" aria-labelledby="alerts-h">
       <div class="sec-hd"><h2 id="alerts-h">경보</h2><span class="count" id="alert-count"></span></div>
       <table>
@@ -56,10 +67,12 @@
         <button class="btn btn-quiet" type="button" id="pg-next">다음</button>
       </nav>
     </section>
+    </div>
     <p class="notice" id="rooms-note" role="status" hidden></p>
     <section class="rooms" id="rooms" aria-label="방별 현황"></section>
   </div>
 </main>
+<script src="/scene.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
