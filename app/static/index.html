@@ -71,6 +71,35 @@
     <p class="notice" id="rooms-note" role="status" hidden></p>
     <section class="rooms" id="rooms" aria-label="방별 현황"></section>
   </div>
+
+  <!-- 화면 3: 기기 상세 (주소가 #/devices/<기기>일 때) -->
+  <div id="view-detail" hidden>
+    <a class="btn btn-quiet back" href="#/">대시보드로 돌아가기</a>
+    <div class="d-top">
+      <div class="d-name"><h2 id="d-title" tabindex="-1"></h2><p class="d-meta" id="d-meta"></p></div>
+      <p class="d-now"><b id="d-val"></b><span id="d-unit"></span></p>
+      <p class="d-state"><span class="st" id="d-st"></span><span class="d-ago" id="d-ago"></span></p>
+    </div>
+    <div class="d-controls">
+      <div class="seg" id="d-fields" role="group" aria-label="볼 값"></div>
+      <div class="seg" id="d-ranges" role="group" aria-label="기간"></div>
+    </div>
+    <div class="lead-row">
+      <section class="chart-panel" aria-labelledby="d-chart-h">
+        <div class="flow-hd"><h2 id="d-chart-h">추이</h2><p class="readout"><span id="d-read-k"></span><b id="d-read-v"></b><span id="d-read-t"></span></p></div>
+        <svg id="chart" class="chart" role="img" aria-label="고른 기간의 값 변화. 같은 값은 옆의 최근 측정 표에 있습니다"></svg>
+        <dl class="stats" id="d-stats"></dl>
+        <p class="d-limit" id="d-limit"></p>
+      </section>
+      <section class="recent" aria-labelledby="d-recent-h">
+        <div class="sec-hd"><h2 id="d-recent-h">최근 측정</h2><span class="count" id="d-recent-n"></span></div>
+        <table>
+          <thead><tr><th scope="col">시각</th><th scope="col" class="num">값</th></tr></thead>
+          <tbody id="d-rows"></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
 </main>
 <script src="/scene.js"></script>
 <script src="/app.js"></script>

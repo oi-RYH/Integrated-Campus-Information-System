@@ -4,7 +4,8 @@
    13c: 실시간 값(SSE) · 수신 시각 · 작은 그래프
    13d: 경보 표(5건씩) · 경보가 난 기기 줄 표시
    13e: manager만 보이는 환풍기 단추
-   13g: 구성도 위로 실제 이벤트가 쪽지로 지나감 (그리기는 scene.js) */
+   13g: 구성도 위로 실제 이벤트가 쪽지로 지나감 (그리기는 scene.js)
+   13h: 추이를 누르면 그 기기의 큰 그래프 화면 */
 
 const API = "/api/v1";              // 같은 주소(origin)의 API라서 CORS 설정이 필요 없음
 const KEY = "icis.session";         // sessionStorage 이름표
@@ -14,6 +15,7 @@ const $ = id => document.getElementById(id);
 /* ── 세션: {token, role, username} ──────────────────────────────
    sessionStorage: 새로고침해도 남고, 탭을 닫으면 사라짐 */
 let session = null;
+let serverSkew = 0;                   // 서버 시계 − 브라우저 시계 (ms)
 
 function loadSession() {
   try {
@@ -35,6 +37,9 @@ async function api(path, options = {}) {
   if (session) headers["Authorization"] = "Bearer " + session.token;
   if (options.body) headers["Content-Type"] = "application/json";
   const res = await fetch(API + path, { ...options, headers });
+  // 응답의 Date 헤더로 서버 시계와 브라우저 시계의 차이를 어림 (1초 단위). 상세 그래프의 "지금" 위치에 씀
+  const stamp = Date.parse(res.headers.get("date") || "");
+  if (Number.isFinite(stamp)) serverSkew = stamp - Date.now();
   if (res.status === 401 && session) {
     // 토큰이 만료됐거나 서버의 서명 키가 바뀜 → 다시 로그인
     logout("로그인이 만료되었습니다. 다시 로그인해 주세요.");
@@ -47,6 +52,7 @@ async function api(path, options = {}) {
 function show(view) {
   $("view-login").hidden = view !== "login";
   $("view-dash").hidden = view !== "dash";
+  $("view-detail").hidden = true;       // 상세 화면은 showView()가 주소를 보고 켬
   $("who").hidden = view !== "dash";
 }
 
@@ -69,6 +75,8 @@ function logout(message = "") {
   alertPage = 0;
   // 표를 비움: 다음에 다른 계정(역할)으로 들어오면 단추 유무가 달라지므로 처음부터 다시 만듦
   rows.clear();
+  detail.id = null;
+  document.title = TITLE;
   shape = "";
   $("rooms").replaceChildren();
   clearInterval(tick);
@@ -104,15 +112,17 @@ function imuPeak(data) {
   return peak;
 }
 
-/* 기기 종류마다 "data에서 무엇을 대표값으로 보여 줄지". states가 있으면 숫자가 아니라 상태(계단 그래프) */
+/* 기기 종류마다 "data에서 무엇을 대표값으로 보여 줄지". states가 있으면 숫자가 아니라 상태(계단 그래프)
+   limit: 상세 그래프에 긋는 경보 기준선. 경보 판정은 서버가 하고, 여기 숫자는 선을 긋는 데만 씀 (계약 5절과 같은 값. 정원은 메시지에 든 값) */
 const KIND = {
-  env:       { value: d => d.temperature, unit: "°C", dp: 1, sub: d => (isNum(d.humidity) ? `습도 ${d.humidity.toFixed(0)}%` : "") },
-  co2:       { value: d => d.co2, unit: "ppm", dp: 0 },
-  occupancy: { value: d => d.count, unit: "명", dp: 0, sub: d => (isNum(d.capacity) ? `정원 ${d.capacity}` : "") },
-  power:     { value: d => d.power, unit: "W", dp: 1 },
-  imu:       { value: imuPeak, unit: "g", dp: 2, sub: () => "최대 가속도" },
-  door:      { value: d => d.state, states: ["closed", "open"] },
-  vent:      { value: d => d.state, states: ["off", "on"], command: true },   // 추이 칸은 manager의 단추 자리
+  env:       { label: "온도", value: d => d.temperature, unit: "°C", dp: 1, limit: () => 30, sub: d => (isNum(d.humidity) ? `습도 ${d.humidity.toFixed(0)}%` : ""),
+               more: [{ label: "습도", value: d => d.humidity, unit: "%", dp: 0 }] },
+  co2:       { label: "CO2", value: d => d.co2, unit: "ppm", dp: 0, limit: () => 2500 },
+  occupancy: { label: "재실 인원", value: d => d.count, unit: "명", dp: 0, limit: d => d.capacity, sub: d => (isNum(d.capacity) ? `정원 ${d.capacity}` : "") },
+  power:     { label: "전력", value: d => d.power, unit: "W", dp: 1, limit: () => 600 },
+  imu:       { label: "최대 가속도", value: imuPeak, unit: "g", dp: 2, limit: () => 2.5, sub: () => "최대 가속도" },
+  door:      { label: "문 상태", value: d => d.state, states: ["closed", "open"] },
+  vent:      { label: "상태", value: d => d.state, states: ["off", "on"], command: true },   // 추이 칸은 manager의 단추 자리
 };
 /* 모르는 종류: data의 첫 번째 숫자를 보여 줌 */
 const OTHER = { value: d => Object.values(d).find(isNum), unit: "", dp: 1 };
@@ -126,6 +136,7 @@ function el(tag, className, text) {
   return node;
 }
 const SVG = "http://www.w3.org/2000/svg";
+const detailHref = id => `#/devices/${encodeURIComponent(id)}`;
 
 function ago(ms) {
   if (ms == null) return "받은 적 없음";
@@ -187,6 +198,7 @@ function renderDevices(list) {
     if (!row.asked) loadHistory(row);
   }
   updateAges();
+  showView();
 }
 
 /* 표의 뼈대는 구성이 바뀔 때만 만듦. 평소에는 칸의 글자만 바꿔서, 누르는 도중에 단추가 사라지는 일이 없게 함 */
@@ -232,17 +244,27 @@ function buildRooms(list) {
         const svg = document.createElementNS(SVG, "svg");
         svg.setAttribute("class", "spark");
         svg.setAttribute("viewBox", "0 0 72 22");
-        svg.setAttribute("role", "img");
-        svg.setAttribute("aria-label", `${d.device_id} 최근 추이`);
         line = document.createElementNS(SVG, "polyline");
         svg.append(line);
-        trend.append(svg);
       }
       const agoCell = el("td", "ago");
       const pill = el("span", "st");
       const state = el("td", "state");
       state.append(pill);
-      tr.append(el("td", "id", d.device_id), val, trend, agoCell, state);
+      // 기기 이름과 작은 그래프 둘 다 상세 화면으로 감. 키보드 · 화면 낭독기에는 이름 링크 하나만 잡히게 함
+      const idCell = el("td", "id");
+      const idLink = el("a", "", d.device_id);
+      idLink.href = detailHref(d.device_id);
+      idCell.append(idLink);
+      if (line) {
+        const more = el("a", "trend");
+        more.href = detailHref(d.device_id);
+        more.tabIndex = -1;
+        more.setAttribute("aria-hidden", "true");
+        more.append(line.parentNode);
+        trend.append(more);
+      }
+      tr.append(idCell, val, trend, agoCell, state);
       tbody.append(tr);
       const before = old.get(d.device_id);
       const row = { device: d, seen: d.last_seen, points: before ? before.points : [], asked: before ? before.asked : false,
@@ -266,6 +288,7 @@ function paintStatus(row) {
 
 function updateAges() {
   const now = Date.now();
+  if (detail.id) drawDetail();          // 상세 그래프는 오른쪽 끝이 "지금"이라 1초마다 조금씩 흐름
   for (const row of rows.values()) {
     row.agoCell.textContent = ago(row.seen);
     if (row.noteUntil && row.noteUntil <= now && !row.busy) {   // 명령 결과 글자는 잠시 뒤 지움
@@ -421,6 +444,7 @@ function onReading(event) {
   if (!row) { loadDevices(); return; }      // 처음 보는 기기: 목록을 새로 받아 표에 넣음
   row.seen = Date.now();
   flowReading();
+  if (item.device_id === detail.id) addDetailItems([item]);
   if (!row.busy) row.hint = null;           // 실제 측정값이 왔으니 응답으로 추측한 상태는 버림
   addPoints(row, [item]);
   dirty.add(row);
@@ -429,11 +453,14 @@ function onReading(event) {
 
 function paintDirty() {
   frame = 0;
+  let redraw = false;
   for (const row of dirty) {
     paintValue(row);
     row.agoCell.textContent = ago(row.seen);
+    if (row.device.device_id === detail.id) redraw = true;
   }
   dirty.clear();
+  if (redraw) drawDetail();
 }
 
 function onStatus(event) {
@@ -443,7 +470,237 @@ function onStatus(event) {
   if (!row) { loadDevices(); return; }
   row.device.status = item.status;
   paintStatus(row);
+  if (item.device_id === detail.id) drawDetail();
   if (item.status !== "online" && item.status in STATUS_KO) scene.badge("sim", `${item.device_id} ${STATUS_KO[item.status]}`);
+}
+
+/* ── 기기 상세: 큰 그래프 ─────────────────────────────────────
+   주소가 #/devices/<기기>이면 그 기기 화면. 기간 탭 · 십자선 · 지금 값 선 · 경보 기준선
+   가로축의 오른쪽 끝은 "지금"이라, 새 값이 오면 오른쪽에 붙고 옛 값은 왼쪽으로 밀려남 */
+const RANGES = [["5분", 5 * 60e3], ["30분", 30 * 60e3], ["1시간", 3600e3], ["6시간", 6 * 3600e3]];
+const RANGES_IMU = [["1분", 60e3], ["5분", 5 * 60e3]];     // imu는 1초에 여러 건이고 한 건이 커서 짧게만
+const rangesOf = type => (type === "imu" ? RANGES_IMU : RANGES);
+const fieldsOf = type => { const k = kindOf(type); return [k, ...(k.more || [])]; };
+const detail = { id: null, field: 0, range: 1, points: [], seqs: new Set(), limit: undefined, hover: null, loading: false, load: 0, geom: null };
+const TITLE = document.title;
+
+const serverNow = () => Date.now() + serverSkew;
+
+function route() {
+  const hit = location.hash.match(/^#\/devices\/(.+)$/);
+  if (!hit) return null;
+  try { return decodeURIComponent(hit[1]); } catch { return null; }
+}
+
+function showView() {
+  if (!session) return;
+  const id = route();
+  const row = id ? rows.get(id) : null;
+  $("view-dash").hidden = !!row;
+  $("view-detail").hidden = !row;
+  document.title = row ? `${id} 추이, ${TITLE}` : TITLE;
+  if (!row) { detail.id = null; return; }
+  if (detail.id === id) return;
+  detail.id = id;
+  detail.field = 0;
+  detail.range = row.device.type === "imu" ? 0 : 1;
+  buildDetail();
+  loadDetail();
+  window.scrollTo(0, 0);
+  $("d-title").focus({ preventScroll: true });
+}
+
+function segment(box, labels, on, pick) {
+  box.replaceChildren();
+  labels.forEach((label, i) => {
+    const button = el("button", "btn btn-quiet", label);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(i === on));
+    button.addEventListener("click", () => pick(i));
+    box.append(button);
+  });
+}
+
+function buildDetail() {
+  const d = rows.get(detail.id).device;
+  $("d-title").textContent = d.device_id;
+  $("d-meta").textContent = `${d.room} 방, ${d.type} 기기`;
+  const fields = fieldsOf(d.type);
+  $("d-fields").hidden = fields.length < 2;
+  segment($("d-fields"), fields.map(f => f.label || d.type), detail.field, i => { detail.field = i; detail.hover = null; buildDetail(); drawDetail(); });
+  segment($("d-ranges"), rangesOf(d.type).map(r => `최근 ${r[0]}`), detail.range, i => { detail.range = i; detail.hover = null; buildDetail(); loadDetail(); });
+}
+
+/* 서버가 준 한 건을 그래프의 점으로: 값은 볼 수 있는 항목마다 하나씩. imu의 샘플 원본은 버리고 대표값만 둠 */
+function addDetailItems(items) {
+  const d = rows.get(detail.id).device, fields = fieldsOf(d.type), kind = fields[0];
+  for (const item of items) {
+    if (detail.seqs.has(item.seq) || !item.data || typeof item.data !== "object") continue;
+    const v = fields.map(f => f.value(item.data));
+    if (kind.states ? !kind.states.includes(v[0]) : !isNum(v[0])) continue;
+    detail.seqs.add(item.seq);
+    detail.points.push({ seq: item.seq, ts: item.ts, v });
+    if (kind.limit) detail.limit = kind.limit(item.data);
+  }
+  detail.points.sort((a, b) => a.ts - b.ts);
+}
+
+async function loadDetail() {
+  const d = rows.get(detail.id).device;
+  const mine = ++detail.load;           // 기간을 연달아 바꾸면 마지막 요청만 씀
+  detail.points = [];
+  detail.seqs = new Set();
+  detail.limit = undefined;
+  detail.loading = true;
+  drawDetail();
+  const from = Math.round(serverNow() - rangesOf(d.type)[detail.range][1]);
+  const items = [];
+  let cursor = null, failed = false;
+  try {
+    for (let page = 0; page < 6; page++) {      // 한 번에 10000건. 6시간치 전력(약 10800건)도 두 번이면 끝남
+      const query = `device_id=${encodeURIComponent(d.device_id)}&from=${from}&limit=10000` + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
+      const res = await api("/readings?" + query);
+      if (!res.ok) { failed = true; break; }
+      const body = await res.json();
+      items.push(...body.items);
+      cursor = body.next;
+      if (!cursor) break;
+    }
+  } catch {
+    failed = true;
+  }
+  if (mine !== detail.load || !detail.id) return;
+  detail.loading = false;
+  detail.failed = failed;
+  addDetailItems(items);
+  drawDetail();
+}
+
+/* 점이 그래프 폭보다 훨씬 많으면 2px 칸마다 가장 낮은 점과 높은 점만 남김 (짧은 튐이 사라지지 않게) */
+function envelope(points, value, x) {
+  if (points.length < 600) return points;
+  const out = [];
+  let slot = null, lo = null, hi = null;
+  const flush = () => { if (lo) out.push(...(lo === hi ? [lo] : lo.ts < hi.ts ? [lo, hi] : [hi, lo])); };
+  for (const p of points) {
+    const s = Math.floor(x(p) / 2);
+    if (s !== slot) { flush(); slot = s; lo = hi = p; continue; }
+    if (value(p) < value(lo)) lo = p;
+    if (value(p) > value(hi)) hi = p;
+  }
+  flush();
+  return out;
+}
+
+function drawDetail() {
+  if (!detail.id) return;
+  const row = rows.get(detail.id);
+  if (!row) return;
+  const d = row.device, fields = fieldsOf(d.type), f = fields[detail.field], step = !!f.states;
+  // 오른쪽 끝 = 지금. 서버 시계 어림(1초 단위)이 조금 늦을 수 있어, 가장 새 점보다 앞서지는 않게 함
+  const newest = detail.points.length ? detail.points[detail.points.length - 1].ts : 0;
+  const span = rangesOf(d.type)[detail.range][1], t1 = Math.max(serverNow(), newest), t0 = t1 - span;
+  const value = p => (step ? f.states.indexOf(p.v[detail.field]) : p.v[detail.field]);
+  const text = v => (step ? f.states[v] : v.toFixed(f.dp));
+  const points = detail.points.filter(p => p.ts >= t0 && (step || isNum(p.v[detail.field])));
+  const last = points[points.length - 1];
+
+  // 머리: 지금 값 · 상태 · 수신
+  $("d-val").textContent = last ? text(value(last)) : "–";
+  $("d-unit").textContent = last && f.unit ? f.unit : "";
+  const known = d.status in STATUS_KO;
+  $("d-st").className = known ? `st st-${d.status}` : "st";
+  $("d-st").textContent = known ? STATUS_KO[d.status] : "확인 중";
+  $("d-ago").textContent = `${ago(row.seen)} 수신`;
+
+  // 그래프: 화면에 보이는 크기 그대로 그려서 글자가 줄어들지 않게 함
+  const svg = $("chart"), W = svg.clientWidth || 600, H = svg.clientHeight || 320, m = { l: 56, r: 70, t: 14, b: 26 };
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const limit = detail.field === 0 && isNum(detail.limit) ? detail.limit : null;
+  let lo = -0.25, hi = 1.25, ticks = [0, 1], limitShown = false;
+  if (!step && points.length) {
+    let a = Infinity, b = -Infinity;
+    for (const p of points) { const v = value(p); if (v < a) a = v; if (v > b) b = v; }
+    // 기준선은 값이 가까이 갔을 때만 범위에 넣음 (평소에 넣으면 그래프가 바닥에 붙은 한 줄이 됨)
+    if (limit !== null && b >= limit * 0.6) { limitShown = true; a = Math.min(a, limit); b = Math.max(b, limit); }
+    const pad = (b - a) * 0.1 || Math.abs(a) * 0.02 || 1;
+    lo = a - pad; hi = b + pad;
+    ticks = [0, 1, 2, 3, 4].map(i => lo + (hi - lo) * i / 4);
+  }
+  const x = p => m.l + (p.ts - t0) / span * (W - m.l - m.r);
+  const y = v => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b);
+  const n1 = n => n.toFixed(1);
+  let g = "";
+  for (const v of ticks) g += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${n1(y(v))}" y2="${n1(y(v))}"/><text x="${m.l - 8}" y="${n1(y(v) + 4)}" text-anchor="end">${text(v)}</text>`;
+  const nx = W < 480 ? 3 : 5, withSec = span <= 5 * 60e3;
+  for (let i = 0; i < nx; i++) {
+    const t = t0 + span * i / (nx - 1), px = m.l + (W - m.l - m.r) * i / (nx - 1);
+    const dt = new Date(t - serverSkew);
+    g += `<text x="${n1(px)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === nx - 1 ? "end" : "middle"}">${two(dt.getHours())}:${two(dt.getMinutes())}${withSec ? ":" + two(dt.getSeconds()) : ""}</text>`;
+  }
+  g += `<line class="axis" x1="${m.l}" x2="${W - m.r}" y1="${H - m.b}" y2="${H - m.b}"/>`;
+  if (limitShown) g += `<line class="limit" x1="${m.l}" x2="${W - m.r}" y1="${n1(y(limit))}" y2="${n1(y(limit))}"/><text class="limit-t" x="${m.l + 6}" y="${n1(y(limit) - 5)}">경보 기준 ${text(limit)}${f.unit}</text>`;
+  let hit = null;
+  if (points.length) {
+    const drawn = step ? points : envelope(points, value, x);
+    const coords = [];
+    drawn.forEach((p, i) => {
+      coords.push(`${n1(x(p))},${n1(y(value(p)))}`);
+      if (step) coords.push(`${n1(drawn[i + 1] ? x(drawn[i + 1]) : W - m.r)},${n1(y(value(p)))}`);
+    });
+    g += `<polyline class="line" points="${coords.join(" ")}"/>`;
+    // 지금 값: 가로 점선과 오른쪽 이름표
+    const ly = y(value(last));
+    g += `<line class="nowline" x1="${m.l}" x2="${W - m.r}" y1="${n1(ly)}" y2="${n1(ly)}"/><rect class="now-box" x="${W - m.r + 4}" y="${n1(ly - 10)}" width="${m.r - 6}" height="20" rx="6"/><text class="now-t" x="${W - m.r / 2 + 1}" y="${n1(ly + 4)}" text-anchor="middle">${text(value(last))}</text>`;
+    if (detail.hover !== null) {
+      hit = points.reduce((best, p) => (Math.abs(p.ts - detail.hover) < Math.abs(best.ts - detail.hover) ? p : best));
+      g += `<line class="cursor" x1="${n1(x(hit))}" x2="${n1(x(hit))}" y1="${m.t}" y2="${H - m.b}"/><line class="cursor" x1="${m.l}" x2="${W - m.r}" y1="${n1(y(value(hit)))}" y2="${n1(y(value(hit)))}"/>`;
+    }
+    const mark = hit || last;
+    g += `<circle class="dot" cx="${n1(x(mark))}" cy="${n1(y(value(mark)))}" r="4.5"/>`;
+  } else {
+    const message = detail.loading ? "불러오는 중" : detail.failed ? "값을 불러오지 못했습니다" : "이 기간에 받은 값이 없습니다";
+    g += `<text x="${(W + m.l - m.r) / 2}" y="${H / 2}" text-anchor="middle">${message}</text>`;
+  }
+  svg.innerHTML = g;                   // 숫자와 이 파일에 적어 둔 글자만 들어감 (서버가 준 글자는 없음)
+  detail.geom = { t0, span, left: m.l, width: W - m.l - m.r };
+
+  const shown = hit || last;
+  $("d-read-k").textContent = hit ? "가리킨 값" : "마지막 값";
+  $("d-read-v").textContent = shown ? `${text(value(shown))}${f.unit || ""}` : "없음";
+  $("d-read-t").textContent = shown ? clock(shown.ts - serverSkew) : "";
+  $("d-limit").textContent = limit !== null && !limitShown && !step ? `경보 기준 ${text(limit)}${f.unit} (그래프 범위 밖)` : "";
+
+  const stats = $("d-stats");
+  stats.hidden = step || !points.length;
+  stats.replaceChildren();
+  if (!stats.hidden) {
+    let a = Infinity, b = -Infinity, sum = 0;
+    for (const p of points) { const v = value(p); if (v < a) a = v; if (v > b) b = v; sum += v; }
+    for (const [name, v] of [["최소", a], ["평균", sum / points.length], ["최대", b]]) {
+      const box = el("div");
+      box.append(el("dt", "", name), el("dd", "", `${v.toFixed(f.dp)}${f.unit}`));
+      stats.append(box);
+    }
+  }
+  const recent = points.slice(-10).reverse();
+  $("d-recent-n").textContent = `${recent.length}건`;
+  const body = $("d-rows");
+  body.replaceChildren();
+  for (const p of recent) {
+    const tr = el("tr");
+    tr.append(el("td", "", clock(p.ts - serverSkew)), el("td", "num", `${text(value(p))}${f.unit || ""}`));
+    body.append(tr);
+  }
+}
+
+function onChartMove(event) {
+  const q = detail.geom;
+  if (!q) return;
+  const box = event.currentTarget.getBoundingClientRect();
+  const k = Math.min(1, Math.max(0, (event.clientX - box.left - q.left) / q.width));
+  detail.hover = q.t0 + k * q.span;
+  drawDetail();
 }
 
 /* ── 구성도 ───────────────────────────────────────────────
@@ -563,7 +820,11 @@ function renderAlerts(freshId) {
     const tr = el("tr", a.alert_id === freshId ? "new" : "");
     const what = el("td");
     what.append(el("span", "kind", a.type), el("span", "msg", a.message));
-    tr.append(el("td", "when", clock(a.started_at)), what, el("td", "", a.room), el("td", "", a.device_id));
+    const who = el("td");
+    const whoLink = el("a", "", a.device_id);
+    whoLink.href = detailHref(a.device_id);
+    who.append(whoLink);
+    tr.append(el("td", "when", clock(a.started_at)), what, el("td", "", a.room), who);
     body.append(tr);
   }
   $("pager").hidden = list.length <= ALERT_PAGE;
@@ -623,6 +884,10 @@ async function start() {
   $("login-form").addEventListener("submit", onLogin);
   $("logout").addEventListener("click", () => logout());
   $("pause").addEventListener("click", () => { scene.setPaused(!scene.paused); syncPause(); });
+  $("chart").addEventListener("pointermove", onChartMove);
+  $("chart").addEventListener("pointerleave", () => { detail.hover = null; drawDetail(); });
+  window.addEventListener("hashchange", showView);
+  window.addEventListener("resize", drawDetail);
   $("pg-prev").addEventListener("click", () => { alertPage--; renderAlerts(); });
   $("pg-next").addEventListener("click", () => { alertPage++; renderAlerts(); });
   loadSession();
