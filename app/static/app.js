@@ -1,6 +1,7 @@
 /* 교육기관 통합 정보 시스템 — 대시보드 (브라우저에서 실행)
    13a: 로그인 · 토큰 보관 · 로그아웃
-   13b: 기기 목록을 받아 방마다 표로 보여 줌 · 위 막대에 토픽 prefix */
+   13b: 기기 목록을 받아 방마다 표로 보여 줌 · 위 막대에 토픽 prefix
+   13c: 실시간 값(SSE) · 수신 시각 · 작은 그래프 */
 
 const API = "/api/v1";              // 같은 주소(origin)의 API라서 CORS 설정이 필요 없음
 const KEY = "icis.session";         // sessionStorage 이름표
@@ -52,15 +53,14 @@ function enterDashboard(list) {
   if (list) renderDevices(list);
   else loadDevices();
   loadPrefix();
-  clearInterval(timers.poll);
-  clearInterval(timers.tick);
-  timers.poll = setInterval(loadDevices, POLL_MS);   // 13c에서 실시간 수신(SSE)으로 바꿀 자리
-  timers.tick = setInterval(updateAges, 1000);       // "n초 전"은 1초마다 다시 계산
+  openStream();
+  clearInterval(tick);
+  tick = setInterval(updateAges, 1000);              // "n초 전"은 1초마다 다시 계산
 }
 
 function logout(message = "") {
-  clearInterval(timers.poll);
-  clearInterval(timers.tick);
+  closeStream();
+  clearInterval(tick);
   saveSession(null);
   $("login-error").textContent = message;
   $("password").value = "";
@@ -70,11 +70,42 @@ function logout(message = "") {
 /* ── 방별 현황 ─────────────────────────────────────────────
    서버가 주는 기기 한 대: {device_id, type, room, status, last_seen}
    방 이름과 기기 이름은 전부 서버가 준 목록에서 나옴 (여기에 적어 둔 이름은 없음) */
-const POLL_MS = 5000;
 const STATUS_KO = { online: "정상", stale: "멈춤", offline: "끊김" };
-const timers = { poll: 0, tick: 0 };
-const rows = new Map();             // device_id → 그 기기의 줄(칸들)과 마지막으로 받은 정보
+const SPARK_N = 30;                 // 작은 그래프에 쓰는 최근 점 개수
+const HISTORY_MS = 5 * 60 * 1000;   // 처음 들어왔을 때 채워 넣는 기간
+const HISTORY_IMU_MS = 30 * 1000;   // imu는 1초에 여러 건이라 짧게만
+let tick = 0;
+const rows = new Map();             // device_id → {device, points, 화면의 칸들}
 let shape = "";                     // 지금 그려 둔 표의 구성 (방과 기기 목록). 달라졌을 때만 표를 새로 만듦
+
+const isNum = v => typeof v === "number" && Number.isFinite(v);
+
+/* imu 한 메시지(샘플 여러 개)를 숫자 하나로: 가장 큰 가속도 크기 √(ax²+ay²+az²) */
+function imuPeak(data) {
+  if (!Array.isArray(data.samples) || !Array.isArray(data.fields)) return undefined;
+  const ix = ["ax", "ay", "az"].map(name => data.fields.indexOf(name));
+  if (ix.includes(-1)) return undefined;
+  let peak;
+  for (const s of data.samples) {
+    const g = Math.hypot(s[ix[0]], s[ix[1]], s[ix[2]]);
+    if (isNum(g) && (peak === undefined || g > peak)) peak = g;
+  }
+  return peak;
+}
+
+/* 기기 종류마다 "data에서 무엇을 대표값으로 보여 줄지". states가 있으면 숫자가 아니라 상태(계단 그래프) */
+const KIND = {
+  env:       { value: d => d.temperature, unit: "°C", dp: 1, sub: d => (isNum(d.humidity) ? `습도 ${d.humidity.toFixed(0)}%` : "") },
+  co2:       { value: d => d.co2, unit: "ppm", dp: 0 },
+  occupancy: { value: d => d.count, unit: "명", dp: 0, sub: d => (isNum(d.capacity) ? `정원 ${d.capacity}` : "") },
+  power:     { value: d => d.power, unit: "W", dp: 1 },
+  imu:       { value: imuPeak, unit: "g", dp: 2, sub: () => "최대 가속도" },
+  door:      { value: d => d.state, states: ["closed", "open"] },
+  vent:      { value: d => d.state, states: ["off", "on"], noSpark: true },
+};
+/* 모르는 종류: data의 첫 번째 숫자를 보여 줌 */
+const OTHER = { value: d => Object.values(d).find(isNum), unit: "", dp: 1 };
+const kindOf = type => KIND[type] || OTHER;
 
 /* 서버에서 온 글자는 반드시 textContent로 넣음: 기기 이름은 MQTT 토픽에서 온 값이라 태그로 해석되면 안 됨 */
 function el(tag, className, text) {
@@ -83,6 +114,7 @@ function el(tag, className, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
+const SVG = "http://www.w3.org/2000/svg";
 
 function ago(ms) {
   if (ms == null) return "받은 적 없음";
@@ -136,13 +168,20 @@ function renderDevices(list) {
     shape = next;
     buildRooms(list);
   }
-  for (const d of list) rows.get(d.device_id).device = d;
-  updateRows();
+  for (const d of list) {
+    const row = rows.get(d.device_id);
+    row.device = d;
+    row.seen = d.last_seen;
+    paintStatus(row);
+    if (!row.asked) loadHistory(row);
+  }
+  updateAges();
 }
 
 /* 표의 뼈대는 구성이 바뀔 때만 만듦. 평소에는 칸의 글자만 바꿔서, 누르는 도중에 단추가 사라지는 일이 없게 함 */
 function buildRooms(list) {
   const box = $("rooms");
+  const old = new Map(rows);          // 구성이 바뀌어도 이미 모은 값은 이어서 씀
   box.replaceChildren();
   rows.clear();
   const byRoom = new Map();
@@ -155,7 +194,7 @@ function buildRooms(list) {
     const caption = el("caption");
     caption.append(el("b", "", room), el("span", "", `기기 ${devices.length}대`));
     const head = el("tr");
-    for (const [label, cls] of [["기기", ""], ["종류", ""], ["수신", "ago"], ["상태", "state"]]) {
+    for (const [label, cls] of [["기기", ""], ["값", ""], ["추이", ""], ["수신", "ago"], ["상태", "state"]]) {
       const th = el("th", cls, label);
       th.scope = "col";
       head.append(th);
@@ -165,31 +204,201 @@ function buildRooms(list) {
     const tbody = el("tbody");
     for (const d of devices) {
       const tr = el("tr");
+      const value = el("b"), unit = el("span", "unit"), sub = el("small");
+      const val = el("td", "val");
+      val.append(value, unit, sub);
+      const trend = el("td");
+      let line = null;
+      if (!kindOf(d.type).noSpark) {
+        const svg = document.createElementNS(SVG, "svg");
+        svg.setAttribute("class", "spark");
+        svg.setAttribute("viewBox", "0 0 72 22");
+        svg.setAttribute("role", "img");
+        svg.setAttribute("aria-label", `${d.device_id} 최근 추이`);
+        line = document.createElementNS(SVG, "polyline");
+        svg.append(line);
+        trend.append(svg);
+      }
       const agoCell = el("td", "ago");
       const pill = el("span", "st");
       const state = el("td", "state");
       state.append(pill);
-      tr.append(el("td", "id", d.device_id), el("td", "kind", d.type), agoCell, state);
+      tr.append(el("td", "id", d.device_id), val, trend, agoCell, state);
       tbody.append(tr);
-      rows.set(d.device_id, { tr, agoCell, pill, device: d });
+      const before = old.get(d.device_id);
+      const row = { device: d, seen: d.last_seen, points: before ? before.points : [], asked: before ? before.asked : false, tr, value, unit, sub, line, agoCell, pill };
+      rows.set(d.device_id, row);
+      paintValue(row);
     }
     table.append(caption, thead, tbody);
     box.append(table);
   }
 }
 
-function updateRows() {
-  for (const { tr, pill, device } of rows.values()) {
-    const known = device.status in STATUS_KO;
-    tr.className = known ? `is-${device.status}` : "";
-    pill.className = known ? `st st-${device.status}` : "st";
-    pill.textContent = known ? STATUS_KO[device.status] : "확인 중";
-  }
-  updateAges();
+function paintStatus(row) {
+  const status = row.device.status;
+  const known = status in STATUS_KO;
+  row.tr.className = known ? `is-${status}` : "";
+  row.pill.className = known ? `st st-${status}` : "st";
+  row.pill.textContent = known ? STATUS_KO[status] : "확인 중";
 }
 
 function updateAges() {
-  for (const { agoCell, device } of rows.values()) agoCell.textContent = ago(device.last_seen);
+  for (const row of rows.values()) row.agoCell.textContent = ago(row.seen);
+}
+
+/* ── 값과 작은 그래프 ────────────────────────────────────────
+   기기마다 최근 점 30개: {seq, ts, v, data}. v는 종류별 대표값(숫자, 또는 상태 글자) */
+function addPoints(row, items) {
+  const kind = kindOf(row.device.type);
+  const seen = new Set(row.points.map(p => p.seq));
+  for (const item of items) {
+    if (seen.has(item.seq) || !item.data || typeof item.data !== "object") continue;
+    const v = kind.value(item.data);
+    if (kind.states ? !kind.states.includes(v) : !isNum(v)) continue;
+    row.points.push({ seq: item.seq, ts: item.ts, v, data: item.data });
+    seen.add(item.seq);
+  }
+  row.points.sort((a, b) => a.ts - b.ts);
+  if (row.points.length > SPARK_N) row.points.splice(0, row.points.length - SPARK_N);
+}
+
+function paintValue(row) {
+  const kind = kindOf(row.device.type);
+  const last = row.points[row.points.length - 1];
+  row.value.textContent = !last ? "–" : kind.states ? last.v : last.v.toFixed(kind.dp);
+  row.unit.textContent = last && kind.unit ? kind.unit : "";
+  row.sub.textContent = last && kind.sub ? kind.sub(last.data) : "";
+  if (row.line) row.line.setAttribute("points", sparkPoints(row.points, kind));
+}
+
+/* 점들을 72×22 칸 안의 선 좌표로. 상태값이면 계단 모양(바뀌는 순간에만 꺾임) */
+function sparkPoints(points, kind) {
+  if (points.length < 2) return "";
+  const ys = points.map(p => (kind.states ? kind.states.indexOf(p.v) : p.v));
+  const lo = kind.states ? 0 : Math.min(...ys), hi = kind.states ? kind.states.length - 1 : Math.max(...ys);
+  const range = hi - lo || 1;
+  const x = i => (i / (points.length - 1) * 70 + 1).toFixed(1);
+  const y = v => (20 - (v - lo) / range * 18).toFixed(1);
+  const out = [];
+  ys.forEach((v, i) => {
+    out.push(`${x(i)},${y(v)}`);
+    if (kind.states && i + 1 < ys.length) out.push(`${x(i + 1)},${y(v)}`);
+  });
+  return out.join(" ");
+}
+
+/* 처음 한 번: 최근 값을 받아 그래프를 채움. 기준 시각은 서버가 알려 준 last_seen이라 브라우저 시계가 달라도 됨 */
+async function loadHistory(row) {
+  const d = row.device;
+  if (d.last_seen == null) return;      // 받은 적 없는 기기: 나중에 /devices를 다시 받을 때 시도
+  row.asked = true;
+  const span = d.type === "imu" ? HISTORY_IMU_MS : HISTORY_MS;
+  let cursor = null;
+  const items = [];
+  try {
+    // 한 번에 1000건씩. 보통 한 번이면 끝나고, 값이 몰렸을 때만 이어서 읽음 (최대 3번)
+    for (let page = 0; page < 3; page++) {
+      const query = `device_id=${encodeURIComponent(d.device_id)}&from=${d.last_seen - span}&limit=1000` + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
+      const res = await api("/readings?" + query);
+      if (!res.ok) return;
+      const body = await res.json();
+      items.push(...body.items);
+      cursor = body.next;
+      if (!cursor) break;
+    }
+  } catch {
+    return;                             // 못 받아도 실시간 값으로 그래프가 채워짐
+  }
+  // imu는 실시간에서 1초에 1건만 오므로, 과거 값도 1초에 1건으로 맞춤
+  const picked = d.type === "imu" ? thin(items, 1000) : items;
+  addPoints(row, picked.slice(-SPARK_N * 2));
+  paintValue(row);
+}
+
+function thin(items, gapMs) {
+  const out = [];
+  let lastTs = -Infinity;
+  for (const item of items) {
+    if (item.ts - lastTs >= gapMs) {
+      out.push(item);
+      lastTs = item.ts;
+    }
+  }
+  return out;
+}
+
+/* ── 실시간 수신 (SSE) ───────────────────────────────────────
+   EventSource는 헤더를 붙일 수 없어 토큰을 주소에 넣음. 끊기면 브라우저가 알아서 다시 접속 */
+let stream = null;
+const dirty = new Set();              // 값이 바뀐 줄. 화면은 한 프레임에 한 번만 고침 (값이 몰려와도 멈추지 않게)
+let frame = 0;
+
+function openStream() {
+  closeStream();
+  stream = new EventSource(`${API}/events?token=${encodeURIComponent(session.token)}`);
+  stream.addEventListener("reading", onReading);
+  stream.addEventListener("status", onStatus);
+  stream.addEventListener("open", onStreamOpen);
+  stream.addEventListener("error", onStreamError);
+}
+
+function closeStream() {
+  clearTimeout(retry);
+  if (stream) stream.close();
+  stream = null;
+  $("live").hidden = true;
+}
+
+let opened = 0;
+let retry = 0;
+function onStreamOpen() {
+  $("live").hidden = false;
+  $("live").textContent = "실시간";
+  $("live").classList.remove("is-down");
+  // 다시 연결된 경우: 끊긴 동안 바뀐 상태를 놓쳤을 수 있으니 목록을 새로 받음
+  if (opened++ > 0) loadDevices();
+}
+
+function onStreamError() {
+  $("live").hidden = false;
+  $("live").textContent = "다시 연결 중";
+  $("live").classList.add("is-down");
+  // 서버가 접속을 거절하면(토큰 만료 등) 브라우저는 다시 시도하지 않음 → 토큰이 살아 있는지 확인
+  // 401이면 api()가 로그인 화면으로 보내고(session이 비워짐), 그 밖의 경우(서버가 잠깐 꺼짐 · 접속 한도)는 3초 뒤 다시 접속
+  if (stream && stream.readyState === EventSource.CLOSED) {
+    const again = () => { if (session) { clearTimeout(retry); retry = setTimeout(openStream, 3000); } };
+    api("/devices").then(again, again);
+  }
+}
+
+function onReading(event) {
+  let item;
+  try { item = JSON.parse(event.data); } catch { return; }
+  const row = rows.get(item.device_id);
+  if (!row) { loadDevices(); return; }      // 처음 보는 기기: 목록을 새로 받아 표에 넣음
+  row.seen = Date.now();
+  addPoints(row, [item]);
+  dirty.add(row);
+  if (!frame) frame = requestAnimationFrame(paintDirty);
+}
+
+function paintDirty() {
+  frame = 0;
+  for (const row of dirty) {
+    paintValue(row);
+    row.agoCell.textContent = ago(row.seen);
+  }
+  dirty.clear();
+}
+
+function onStatus(event) {
+  let item;
+  try { item = JSON.parse(event.data); } catch { return; }
+  const row = rows.get(item.device_id);
+  if (!row) { loadDevices(); return; }
+  row.device.status = item.status;
+  paintStatus(row);
 }
 
 /* ── 로그인 ────────────────────────────────────────────────── */
