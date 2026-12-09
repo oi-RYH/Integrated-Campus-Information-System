@@ -1,6 +1,7 @@
 """수신 메시지 처리 (asyncio 쪽). 무전기 스레드가 queue에 넣은 것을 꺼내 처리."""
 import logging
 
+import alerts
 import db
 import devices
 import validate
@@ -45,6 +46,9 @@ def handle(item):
     with db.conn:
         new = db.insert_reading(item["device_id"], msg, item["received_at"])
         devices.on_data(item)  # 중복(dup)도 기기가 살아 있다는 증거라 last_seen 갱신
+        if new:
+            # 경보 판정은 새 메시지만 (II-3). 경보가 나면 측정값과 같은 트랜잭션으로 저장됨
+            alerts.on_reading(item["device_id"], item["type"], msg["data"], item["received_at"])
 
     if new:
         stats["ok"] += 1

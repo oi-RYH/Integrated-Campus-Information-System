@@ -28,6 +28,20 @@ CREATE TABLE IF NOT EXISTS devices (
     last_seen   INTEGER,
     status      TEXT NOT NULL
 );
+
+-- 경보 구간 1개 = 1줄, 추가만. alert_id는 "a-<id>" (DESIGN-NOTE I-1 · II-2)
+CREATE TABLE IF NOT EXISTS alerts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    type       TEXT    NOT NULL,
+    device_id  TEXT    NOT NULL,
+    room       TEXT    NOT NULL,
+    started_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    message    TEXT    NOT NULL
+);
+
+-- 기기별 수신 시각 순서로 찾기 (재시작 재생, readings 조회의 from · to)
+CREATE INDEX IF NOT EXISTS idx_readings_device_received ON readings (device_id, received_at);
 """
 
 DEVICE_COLS = ("device_id", "type", "room", "last_status", "last_seen", "status")
@@ -75,3 +89,43 @@ def save_device(d):
         "last_status=excluded.last_status, last_seen=excluded.last_seen, status=excluded.status",
         tuple(d[c] for c in DEVICE_COLS),
     )
+
+
+def insert_alert(kind, device_id, room, started_at, created_at, message):
+    """경보 한 줄 추가하고 번호(id)를 돌려줌. commit은 부르는 쪽이 함."""
+    cur = conn.execute(
+        "INSERT INTO alerts (type, device_id, room, started_at, created_at, message) VALUES (?, ?, ?, ?, ?, ?)",
+        (kind, device_id, room, started_at, created_at, message),
+    )
+    return cur.lastrowid
+
+
+def alert_exists(kind, device_id, started_at):
+    row = conn.execute(
+        "SELECT 1 FROM alerts WHERE type=? AND device_id=? AND started_at=? LIMIT 1", (kind, device_id, started_at)
+    ).fetchone()
+    return row is not None
+
+
+def readings_since(device_id, since_ms):
+    """재시작 재생용: since_ms 이전의 마지막 1건 + 그 뒤 전부, 받은 순서대로 [(received_at, data dict)]."""
+    prev = conn.execute(
+        "SELECT received_at, data FROM readings WHERE device_id=? AND received_at<=? "
+        "ORDER BY received_at DESC, rowid DESC LIMIT 1", (device_id, since_ms),
+    ).fetchall()
+    rows = conn.execute(
+        "SELECT received_at, data FROM readings WHERE device_id=? AND received_at>? ORDER BY received_at, rowid",
+        (device_id, since_ms),
+    ).fetchall()
+    return [(t, json.loads(d)) for t, d in prev + rows]
+
+
+def door_readings_since_closed(device_id):
+    """재시작 재생용: 마지막 closed 뒤에 온 door 메시지 전부 (없으면 빈 목록)."""
+    last_closed = conn.execute(
+        "SELECT MAX(rowid) FROM readings WHERE device_id=? AND json_extract(data, '$.state')='closed'", (device_id,)
+    ).fetchone()[0] or 0
+    rows = conn.execute(
+        "SELECT received_at, data FROM readings WHERE device_id=? AND rowid>? ORDER BY rowid", (device_id, last_closed)
+    ).fetchall()
+    return [(t, json.loads(d)) for t, d in rows]
