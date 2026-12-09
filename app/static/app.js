@@ -543,6 +543,11 @@ function addDetailItems(items) {
     if (kind.limit) detail.limit = kind.limit(item.data);
   }
   detail.points.sort((a, b) => a.ts - b.ts);
+  // 고른 기간보다 오래된 점은 버림 (화면을 오래 열어 둬도 점이 끝없이 쌓이지 않게)
+  const oldest = serverNow() - rangesOf(d.type)[detail.range][1] - 60e3;
+  let drop = 0;
+  while (drop < detail.points.length && detail.points[drop].ts < oldest) detail.seqs.delete(detail.points[drop++].seq);
+  if (drop) detail.points.splice(0, drop);
 }
 
 async function loadDetail() {
