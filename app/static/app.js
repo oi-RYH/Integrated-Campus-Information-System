@@ -2,7 +2,8 @@
    13a: 로그인 · 토큰 보관 · 로그아웃
    13b: 기기 목록을 받아 방마다 표로 보여 줌 · 위 막대에 토픽 prefix
    13c: 실시간 값(SSE) · 수신 시각 · 작은 그래프
-   13d: 경보 표(5건씩) · 경보가 난 기기 줄 표시 */
+   13d: 경보 표(5건씩) · 경보가 난 기기 줄 표시
+   13e: manager만 보이는 환풍기 단추 */
 
 const API = "/api/v1";              // 같은 주소(origin)의 API라서 CORS 설정이 필요 없음
 const KEY = "icis.session";         // sessionStorage 이름표
@@ -64,6 +65,10 @@ function logout(message = "") {
   closeStream();
   alerts.clear();
   alertPage = 0;
+  // 표를 비움: 다음에 다른 계정(역할)으로 들어오면 단추 유무가 달라지므로 처음부터 다시 만듦
+  rows.clear();
+  shape = "";
+  $("rooms").replaceChildren();
   clearInterval(tick);
   saveSession(null);
   $("login-error").textContent = message;
@@ -105,7 +110,7 @@ const KIND = {
   power:     { value: d => d.power, unit: "W", dp: 1 },
   imu:       { value: imuPeak, unit: "g", dp: 2, sub: () => "최대 가속도" },
   door:      { value: d => d.state, states: ["closed", "open"] },
-  vent:      { value: d => d.state, states: ["off", "on"], noSpark: true },
+  vent:      { value: d => d.state, states: ["off", "on"], command: true },   // 추이 칸은 manager의 단추 자리
 };
 /* 모르는 종류: data의 첫 번째 숫자를 보여 줌 */
 const OTHER = { value: d => Object.values(d).find(isNum), unit: "", dp: 1 };
@@ -212,8 +217,16 @@ function buildRooms(list) {
       const val = el("td", "val");
       val.append(value, unit, sub);
       const trend = el("td");
-      let line = null;
-      if (!kindOf(d.type).noSpark) {
+      let line = null, button = null;
+      if (kindOf(d.type).command) {
+        // 단추는 manager일 때만 만듦. viewer 화면에는 아예 없음 (서버도 viewer의 명령은 403으로 거절)
+        if (session.role === "manager") {
+          button = el("button", "btn");
+          button.type = "button";
+          button.addEventListener("click", () => sendCommand(rows.get(d.device_id)));
+          trend.append(button);
+        }
+      } else {
         const svg = document.createElementNS(SVG, "svg");
         svg.setAttribute("class", "spark");
         svg.setAttribute("viewBox", "0 0 72 22");
@@ -230,7 +243,9 @@ function buildRooms(list) {
       tr.append(el("td", "id", d.device_id), val, trend, agoCell, state);
       tbody.append(tr);
       const before = old.get(d.device_id);
-      const row = { device: d, seen: d.last_seen, points: before ? before.points : [], asked: before ? before.asked : false, tr, value, unit, sub, line, agoCell, pill };
+      const row = { device: d, seen: d.last_seen, points: before ? before.points : [], asked: before ? before.asked : false,
+                    busy: before ? before.busy : false, note: before ? before.note : "", hint: before ? before.hint : null,
+                    tr, value, unit, sub, line, button, agoCell, pill };
       rows.set(d.device_id, row);
       paintValue(row);
     }
@@ -251,6 +266,11 @@ function updateAges() {
   const now = Date.now();
   for (const row of rows.values()) {
     row.agoCell.textContent = ago(row.seen);
+    if (row.noteUntil && row.noteUntil <= now && !row.busy) {   // 명령 결과 글자는 잠시 뒤 지움
+      row.noteUntil = 0;
+      row.note = "";
+      paintValue(row);
+    }
     if (row.alarmUntil && row.alarmUntil <= now) {     // 경보 표시 시간이 끝난 줄은 원래 색으로
       row.alarmUntil = 0;
       paintStatus(row);
@@ -277,10 +297,18 @@ function addPoints(row, items) {
 function paintValue(row) {
   const kind = kindOf(row.device.type);
   const last = row.points[row.points.length - 1];
-  row.value.textContent = !last ? "–" : kind.states ? last.v : last.v.toFixed(kind.dp);
+  // hint: 명령 응답이 알려 준 상태. 다음 측정값이 올 때까지만 대신 보여 줌
+  const shown = row.hint || (last && last.v);
+  row.value.textContent = shown == null || shown === false ? "–" : kind.states ? shown : shown.toFixed(kind.dp);
   row.unit.textContent = last && kind.unit ? kind.unit : "";
-  row.sub.textContent = last && kind.sub ? kind.sub(last.data) : "";
+  row.sub.textContent = row.note || (last && kind.sub ? kind.sub(last.data) : "");
   if (row.line) row.line.setAttribute("points", sparkPoints(row.points, kind));
+  if (row.button) {
+    row.button.textContent = shown === "on" ? "끄기" : "켜기";
+    row.button.disabled = row.busy || !kind.states.includes(shown);     // 상태를 아직 모르면 누를 수 없음
+    row.button.setAttribute("aria-busy", String(row.busy));
+    row.button.setAttribute("aria-label", `${row.device.device_id} ${row.button.textContent}`);
+  }
 }
 
 /* 점들을 72×22 칸 안의 선 좌표로. 상태값이면 계단 모양(바뀌는 순간에만 꺾임) */
@@ -390,6 +418,7 @@ function onReading(event) {
   const row = rows.get(item.device_id);
   if (!row) { loadDevices(); return; }      // 처음 보는 기기: 목록을 새로 받아 표에 넣음
   row.seen = Date.now();
+  if (!row.busy) row.hint = null;           // 실제 측정값이 왔으니 응답으로 추측한 상태는 버림
   addPoints(row, [item]);
   dirty.add(row);
   if (!frame) frame = requestAnimationFrame(paintDirty);
@@ -411,6 +440,51 @@ function onStatus(event) {
   if (!row) { loadDevices(); return; }
   row.device.status = item.status;
   paintStatus(row);
+}
+
+/* ── 환풍기 명령 (manager) ───────────────────────────────────
+   응답: {cmd_id, result, state}. result = acked(기기가 응답) · state_confirmed(응답은 없었지만 상태로 확인) · failed
+   서버가 최대 10초 기다린 뒤 답하므로 그동안 단추를 잠가 둠 */
+const RESULT_KO = { acked: "적용됨", state_confirmed: "적용됨 (상태 확인)", failed: "실패 (응답 없음)" };
+const NOTE_MS = 15 * 1000;            // 명령 결과 글자를 보여 두는 시간
+
+function newKey() {
+  // 누를 때마다 새 열쇠. 같은 열쇠로 다시 보내면 서버가 명령을 또 내보내지 않고 앞의 결과를 돌려줌
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+async function sendCommand(row) {
+  if (!row || row.busy) return;
+  const action = row.button.textContent === "끄기" ? "off" : "on";
+  row.busy = true;
+  row.noteUntil = 0;
+  row.note = "명령 보내는 중";
+  paintValue(row);
+  try {
+    const res = await api(`/devices/${encodeURIComponent(row.device.device_id)}/commands`, {
+      method: "POST",
+      headers: { "Idempotency-Key": newKey() },
+      body: JSON.stringify({ action }),
+    });
+    if (res.ok) {
+      const body = await res.json();
+      row.note = RESULT_KO[body.result] || body.result;
+      if (body.state) row.hint = body.state;
+    } else {
+      row.note = res.status === 403 ? "권한이 없습니다" : `명령 실패 (${res.status})`;
+    }
+  } catch {
+    if (!session) return;               // 401: 이미 로그인 화면으로 돌아감
+    row.note = "명령을 보내지 못했습니다";
+  }
+  // 표가 다시 만들어졌을 수 있으니 지금 화면에 있는 줄을 찾아 고침
+  const now = rows.get(row.device.device_id) || row;
+  now.busy = false;
+  now.note = row.note;
+  now.noteUntil = Date.now() + NOTE_MS;
+  now.hint = row.hint;
+  paintValue(now);
 }
 
 /* ── 경보 ─────────────────────────────────────────────────
