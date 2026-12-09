@@ -329,8 +329,8 @@ function createScene(svg) {
   const CAST = {
     reading: { sheet: "soldier.png", cols: 4, rows: 2, speed: 85, step: 150 },
     push:    { sheet: "soldier.png", cols: 4, rows: 2, speed: 95, step: 140 },
-    ack:     { sheet: "flag.png",    cols: 4, rows: 2, speed: 150, step: 95 },
-    cmd:     { sheet: "car.png",     cols: 2, rows: 1, speed: 210, step: 0 },
+    ack:     { sheet: "flag.png",    cols: 4, rows: 2, speed: 420, step: 70 },
+    cmd:     { sheet: "car.png",     cols: 2, rows: 1, speed: 600, step: 0 },
   };
   const BATCH = 10, CROWD = 10;        // 병정 한 명 = 측정값 10건, 화면 전체에 병정은 10명까지
   const live = [];
@@ -365,7 +365,11 @@ function createScene(svg) {
         if (a.kind === "reading" && a.hops[a.i] === paths["broker-app"] && walkers() < CROWD) actor("push", ["app-browser"]);
         arrive(a);
         a.i++; a.d = 0; a.m = null;
-        if (a.i >= a.hops.length) { a.g.remove(); live.splice(k, 1); }
+        if (a.i >= a.hops.length) {
+          a.g.remove(); live.splice(k, 1);
+          // 자동차가 sim에 도착했으면 기다리던 깃발병이 출발
+          if (a.kind === "cmd" && !live.some(b => b.kind === "cmd")) afterCar.splice(0).forEach(go => go());
+        }
         continue;
       }
       const [x, y] = a.m.at(a.d), [x2, y2] = a.m.at(a.d + 1), dx = x2 - x, dy = y2 - y;
@@ -402,6 +406,7 @@ function createScene(svg) {
     g.innerHTML = paint(`<circle class="boom" cx="${x}" cy="${y}" r="26" fill="none" stroke="var(--packet-alert)" stroke-width="5"/><circle class="boom" cx="${x}" cy="${y}" r="14" fill="var(--packet-alert)" stroke="${INK}" stroke-width="2"/>`);
     layer.appendChild(g); setTimeout(() => g.remove(), 700);
   }
+  const afterCar = [];                 // 자동차가 도착한 뒤에 할 일 (ack 깃발병의 출발)
   const pending = new Map();           // 층(방)마다 아직 병정이 들고 가지 않은 측정값 수
   requestAnimationFrame(frame);
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -616,6 +621,8 @@ function createScene(svg) {
     /* 한 건씩 보내는 것: cmd(전령 자동차) · ack(깃발병)는 hops를 따라 달리고, alert(로켓)는 app에서 브라우저로 날아감 */
     send(hops, kind) {
       if (paused || document.hidden) return;
+      // 실제 ack는 자동차 그림보다 먼저 돌아오지만, 그림에서는 명령 자동차가 sim에 닿은 뒤에 깃발병이 출발해야 순서가 맞음
+      if (kind === "ack" && live.some(a => a.kind === "cmd")) return void afterCar.push(() => actor(kind, hops));
       if (kind !== "alert") return actor(kind, hops);
       light(appObj, "judge", 0, true);        // 경보 판정 자리가 울림
       const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
@@ -639,7 +646,7 @@ function createScene(svg) {
       badges.appendChild(g); setTimeout(() => g.remove(), ms);
     },
     /* 움직임 멈춤 · 재생 (움직임 줄이기 설정이면 처음부터 멈춤) */
-    setPaused(v) { paused = v; if (v) { live.forEach(p => p.g.remove()); live.length = 0; pending.clear(); } },
+    setPaused(v) { paused = v; if (v) { live.forEach(p => p.g.remove()); live.length = 0; pending.clear(); afterCar.length = 0; } },
     get paused() { return paused; },
   };
 }
