@@ -1,4 +1,4 @@
-"""계약 4절 입력 검증. 판정 기준과 근거는 DESIGN-NOTE '입력 검증 기준' 참고."""
+"""계약 4절 입력 검증. 판정 기준과 근거는 DESIGN-NOTE II-6 참고."""
 import json
 import math
 
@@ -16,9 +16,9 @@ def _num(v):
 
 
 def check(kind, payload):
-    """kind는 토픽의 type (D4). 통과면 (메시지, None), 거부면 (None, 이유)."""
+    """kind는 토픽의 type (II-5). 통과면 (메시지, None), 거부면 (None, 이유)."""
     try:
-        # 잘린 JSON이나 꺠진 UFP-8이면 ValueError
+        # 잘린 JSON이나 깨진 UTF-8이면 ValueError
         m = json.loads(payload)
     except (ValueError, TypeError):
         return None, "JSON 아님"

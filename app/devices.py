@@ -9,6 +9,7 @@ import logging
 import time
 
 import db
+import events
 
 log = logging.getLogger("devices")
 
@@ -54,6 +55,7 @@ def _refresh(d, now, why):
         return False
     log.info("상태 %s: %s → %s (%s)", d["device_id"], d["status"], new, why)
     d["status"] = new
+    events.publish("status", {"device_id": d["device_id"], "status": new})
     return True
 
 
@@ -65,6 +67,13 @@ def _get(item):
              "last_status": None, "last_seen": None, "status": None}
         devices[d["device_id"]] = d
     return d
+
+
+def unsettle(device_id):
+    """이 기기의 DB 저장이 실패했을 때: 저장된 상태를 모름으로 돌려, 다음 계산 때 다시 저장하고 알리게 함."""
+    d = devices.get(device_id)
+    if d is not None:
+        d["status"] = None
 
 
 def on_status(item):
@@ -96,6 +105,7 @@ async def run_ticker():
     """메시지가 없어도 시간이 흐르면 stale이 되므로 주기적으로 다시 계산."""
     while True:
         await asyncio.sleep(TICK_S)
+        changed = []
         try:
             now = now_ms()
             changed = [d for d in devices.values() if _refresh(d, now, "시간 경과")]
@@ -103,5 +113,9 @@ async def run_ticker():
                 with db.conn:
                     for d in changed:
                         db.save_device(d)
+                events.flush()
         except Exception:
+            events.discard()
+            for d in changed:
+                d["status"] = None      # 저장 못 한 변화는 다음 주기에 다시 계산 · 저장 · 전송
             log.exception("상태 점검 실패, 다음 주기에 다시")

@@ -9,7 +9,7 @@ import config
 
 log = logging.getLogger("mqtt")
 
-# versoin 2 콜백의 정해진 모양. client와 reason_code만 사용
+# version 2 콜백의 정해진 모양. client와 reason_code만 사용
 def on_connect(client, userdata, flags, reason_code, properties):
     # reason_code: 접속 결과 코드. 비밀번호 틀리면 Not Authorized
     if reason_code.is_failure:
@@ -55,7 +55,7 @@ def start(loop, queue):
     client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=False,
                          userdata={"loop": loop, "queue": queue})
 
-    # 호출부호 bridge와 비밀번호. Connect 패킷의 username/passward 칸
+    # 호출부호 bridge와 비밀번호. Connect 패킷의 username/password 칸
     client.username_pw_set(config.MQTT_USER, config.MQTT_PW)
 
     # 콜백 등록. 콜백: 이 일이 생기면 이 함수를 불러라
@@ -66,7 +66,7 @@ def start(loop, queue):
     # 끊기면 1초 뒤 재시도. 계속 실패하면 주기를 2, 4, 8 .. 최대 10초까지 늘림
     client.reconnect_delay_set(min_delay=1, max_delay=10)
 
-    # "접속해줘"라는 부탁만 하고 바로 올아옴. connect는 브로커가 아직 안 떴으면
+    # "접속해줘"라는 부탁만 하고 바로 돌아옴. connect는 브로커가 아직 안 떴으면
     # 그 자리에서 오류로 죽음. depends_on은 시작 순서만 보장해서 브로커 늦을 수 있음
     client.connect_async(config.MQTT_HOST, config.MQTT_PORT, keepalive=30)
     client.loop_start()

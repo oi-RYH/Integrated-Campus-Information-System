@@ -3,19 +3,24 @@
 DB를 읽는 엔드포인트는 모두 async def: sqlite 연결을 만든 MainThread에서 실행되게 하려고.
 (FastAPI의 일반 def 엔드포인트는 다른 스레드에서 돌아 같은 연결을 쓸 수 없음)
 """
+import asyncio
 import json
+import logging
 import time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 import auth
 import commands
 import db
 import devices
+import events
 
 router = APIRouter(prefix="/api/v1")
+log = logging.getLogger("api")
 
 LIMIT_DEFAULT = 1000
 LIMIT_MAX = 10000
@@ -123,3 +128,33 @@ async def send_command(
         raise HTTPException(status_code=422, detail="명령을 받을 수 없는 기기입니다")
     # 최대 10초 기다리는 동안에도 다른 요청 · 메시지 처리는 계속 돌아감 (await)
     return await commands.execute(d, body.action, idempotency_key)
+
+
+class SSEResponse(StreamingResponse):
+    """SSE 응답. 접속이 어떻게 끝나든(정상 종료 · 브라우저 끊김 · 느린 접속 차단) 등록을 해제함."""
+
+    def __init__(self, sub, exp):
+        # no-cache: 중간에서 모아 두지 말 것. X-Accel-Buffering: 프록시(nginx)를 앞에 둘 때 버퍼링 끄기
+        super().__init__(events.stream(sub, exp), media_type="text/event-stream",
+                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        self.sub = sub
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        except asyncio.CancelledError:
+            if not self.sub.dropped:
+                raise                              # 앱 종료 같은 바깥의 취소는 그대로 전달
+            asyncio.current_task().uncancel()      # 우리가 끊은 느린 접속: 여기서 조용히 끝냄 (서버가 연결을 닫음)
+        finally:
+            events.unsubscribe(self.sub)
+            log.info("SSE 접속 종료 (접속 %d)", len(events.subscribers))
+
+
+@router.get("/events")
+async def sse(user: dict = Depends(auth.user_from_query)):     # ?token=<JWT> 으로만 인증
+    sub = events.subscribe()
+    if sub is None:
+        raise HTTPException(status_code=503, detail="실시간 접속이 너무 많습니다")
+    log.info("SSE 접속 %s (접속 %d)", user["username"], len(events.subscribers))
+    return SSEResponse(sub, user["exp"])

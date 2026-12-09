@@ -5,6 +5,7 @@ import alerts
 import commands
 import db
 import devices
+import events
 import validate
 
 log = logging.getLogger("ingest")
@@ -18,7 +19,10 @@ async def run(queue):
         item = await queue.get()
         try:
             handle(item)
+            events.flush()          # commit이 끝난 뒤에 실시간 전송 (III-10)
         except Exception:
+            events.discard()        # 저장이 되돌려졌으면 예약한 이벤트도 버림
+            devices.unsettle(item["device_id"])   # 메모리의 상태도 다음 메시지에서 다시 맞춤
             # 이 쪽지만 포기하고 다음으로. 처리 작업 전체가 죽지 않게
             log.exception("처리 실패, 다음 메시지로: %s/%s", item["type"], item["device_id"])
 
@@ -53,6 +57,7 @@ def handle(item):
         if new:
             # 경보 판정은 새 메시지만 (II-3). 경보가 나면 측정값과 같은 트랜잭션으로 저장됨
             alerts.on_reading(item["device_id"], item["type"], msg["data"], item["received_at"])
+            events.publish_reading(item["device_id"], item["type"], msg, item["received_at"])
 
     if new:
         stats["ok"] += 1

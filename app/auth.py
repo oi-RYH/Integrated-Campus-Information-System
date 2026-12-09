@@ -53,13 +53,13 @@ def login(username, password):
 
 
 def verify(token):
-    """토큰이 유효하면 {"username", "role"}, 아니면 401."""
+    """토큰이 유효하면 {"username", "role", "exp"}, 아니면 401."""
     try:
         payload = jwt.decode(token, _secret, algorithms=[ALGORITHM], options={"require": ["exp", "sub", "role"]})
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="토큰이 유효하지 않습니다",
                             headers={"WWW-Authenticate": "Bearer"})
-    return {"username": payload["sub"], "role": payload["role"]}
+    return {"username": payload["sub"], "role": payload["role"], "exp": payload["exp"]}
 
 
 def current_user(cred: HTTPAuthorizationCredentials | None = Depends(bearer)):
@@ -70,14 +70,14 @@ def current_user(cred: HTTPAuthorizationCredentials | None = Depends(bearer)):
 
 
 def manager_only(user: dict = Depends(current_user)):
-    """manager만 통과, viewer는 403. (11단계 명령 API에서 사용)"""
+    """manager만 통과, viewer는 403. (명령 API에서 사용)"""
     if user["role"] != "manager":
         raise HTTPException(status_code=403, detail="manager 권한이 필요합니다")
     return user
 
 
 def user_from_query(token: str | None = Query(default=None)):
-    """?token=<JWT> 쿼리로 인증. (12단계 SSE에서 사용 — EventSource는 헤더를 못 붙임)"""
+    """?token=<JWT> 쿼리로 인증. (SSE에서 사용 — EventSource는 헤더를 못 붙임)"""
     if not token:
         raise HTTPException(status_code=401, detail="로그인이 필요합니다")
     return verify(token)

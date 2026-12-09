@@ -50,7 +50,8 @@ def on_ack(item):
     if not isinstance(ack, dict):
         log.warning("ack 해석 실패 %s", item["device_id"])
         return
-    box = boxes.get(ack.get("cmd_id"))
+    cmd_id = ack.get("cmd_id")
+    box = boxes.get(cmd_id) if isinstance(cmd_id, str) else None
     if box is None or box["device_id"] != item["device_id"]:
         # 이미 응답한 뒤에 온 늦은 ack: 기록만 (결과를 바꾸지 않고 명령도 다시 보내지 않음)
         log.info("늦은 ack %s cmd_id=%s result=%s", item["device_id"], ack.get("cmd_id"), ack.get("result"))

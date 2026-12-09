@@ -1,4 +1,4 @@
-"""SQLite 저장. MainThread(asyncio)에서만 쓴다 — DESIGN-NOTE III-1."""
+"""SQLite 저장. MainThread(asyncio)에서만 쓴다 — DESIGN-NOTE III-1(DB 선택) · III-9(스레드)."""
 import json
 import logging
 import sqlite3
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS devices (
     status      TEXT NOT NULL
 );
 
--- 경보 구간 1개 = 1줄, 추가만. alert_id는 "a-<id>" (DESIGN-NOTE I-1 · II-2)
+-- 경보 구간 1개 = 1줄, 추가만. alert_id는 "a-<id>" (DESIGN-NOTE I-1 · II-8)
 CREATE TABLE IF NOT EXISTS alerts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     type       TEXT    NOT NULL,

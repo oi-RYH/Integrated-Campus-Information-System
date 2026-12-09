@@ -1,4 +1,4 @@
-"""경보 판정 — 계약 5절, DESIGN-NOTE II-2.
+"""경보 판정 — 계약 5절, DESIGN-NOTE II-8(구간 규칙) · II-2(재시작 복구).
 
 경보 1건 = 구간(episode) 1개.
   구간 시작: 조건을 만족하는 메시지가 옴
@@ -14,6 +14,7 @@ import time
 
 import db
 import devices
+import events
 
 log = logging.getLogger("alerts")
 
@@ -53,7 +54,11 @@ def _emit(kind, device_id, started_at, message):
     """경보 1건 저장. commit은 부르는 쪽이 함 (측정값 저장과 같은 트랜잭션)."""
     d = devices.devices.get(device_id)
     room = d["room"] if d else ""
-    alert_id = db.insert_alert(kind, device_id, room, started_at, int(time.time() * 1000), message)
+    created_at = int(time.time() * 1000)
+    alert_id = db.insert_alert(kind, device_id, room, started_at, created_at, message)
+    # /alerts 항목과 같은 모양
+    events.publish("alert", {"alert_id": f"a-{alert_id}", "type": kind, "device_id": device_id, "room": room,
+                             "started_at": started_at, "created_at": created_at, "message": message})
     log.warning("경보 a-%d %s %s (%s) %s", alert_id, kind, device_id, room, message)
 
 
@@ -77,10 +82,10 @@ def on_reading(device_id, kind, data, t, emit=True):
     ep = episodes.setdefault(device_id, {"active": False, "last_end": None})
     if message is not None:
         if not ep["active"]:
-            ep["active"] = True
             merged = ep["last_end"] is not None and t - ep["last_end"] <= MERGE_GAP_MS
             if emit and not merged:
                 _emit(ALERT_TYPE[kind], device_id, t, message)
+            ep["active"] = True         # 경보 저장이 성공한 뒤에 표시 (실패하면 다음 메시지에서 다시 시도)
     elif ep["active"]:
         ep["active"] = False
         ep["last_end"] = t
@@ -91,8 +96,8 @@ def on_tick(now):
     emitted = False
     for device_id, st in doors.items():
         if st["open_since"] is not None and not st["alerted"] and now - st["open_since"] >= DOOR_OPEN_MS:
-            st["alerted"] = True
             _emit("door_open_long", device_id, st["open_since"] + DOOR_OPEN_MS, "문 열림 120초 경과")
+            st["alerted"] = True        # 저장이 성공한 뒤에 표시
             emitted = True
     return emitted
 
@@ -124,5 +129,7 @@ async def run_ticker():
         try:
             with db.conn:
                 on_tick(int(time.time() * 1000))
+            events.flush()
         except Exception:
+            events.discard()
             log.exception("door 점검 실패, 다음 주기에 다시")
