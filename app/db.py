@@ -40,6 +40,19 @@ CREATE TABLE IF NOT EXISTS alerts (
     message    TEXT    NOT NULL
 );
 
+-- 명령 1건 = 1줄. result: pending(처리 중) → acked · state_confirmed · failed (DESIGN-NOTE II-4)
+CREATE TABLE IF NOT EXISTS commands (
+    cmd_id     TEXT PRIMARY KEY,
+    idem_key   TEXT,
+    device_id  TEXT    NOT NULL,
+    action     TEXT    NOT NULL,
+    result     TEXT    NOT NULL,
+    state      TEXT,
+    created_at INTEGER NOT NULL,
+    done_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_commands_key ON commands (idem_key, device_id, created_at);
+
 -- 기기별 수신 시각 순서로 찾기 (재시작 재생, readings 조회의 from · to)
 CREATE INDEX IF NOT EXISTS idx_readings_device_received ON readings (device_id, received_at);
 """
@@ -160,3 +173,43 @@ def select_alerts(frm, to):
         sql += " AND created_at<=?"
         args.append(to)
     return conn.execute(sql + " ORDER BY id", args).fetchall()
+
+
+def insert_command(cmd_id, key, device_id, action, created_at):
+    """명령 한 줄을 pending으로 추가. commit은 부르는 쪽이 함."""
+    conn.execute(
+        "INSERT INTO commands (cmd_id, idem_key, device_id, action, result, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+        (cmd_id, key, device_id, action, created_at),
+    )
+
+
+def finish_command(cmd_id, result, state, done_at):
+    conn.execute("UPDATE commands SET result=?, state=?, done_at=? WHERE cmd_id=?", (result, state, done_at, cmd_id))
+
+
+def find_command(device_id, key, since_ms):
+    """같은 기기 · 같은 Idempotency-Key로 since_ms 뒤에 만든 명령의 cmd_id (없으면 None)."""
+    row = conn.execute(
+        "SELECT cmd_id FROM commands WHERE idem_key=? AND device_id=? AND created_at>=? ORDER BY created_at DESC LIMIT 1",
+        (key, device_id, since_ms),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def get_command(cmd_id):
+    row = conn.execute("SELECT cmd_id, device_id, result, state FROM commands WHERE cmd_id=?", (cmd_id,)).fetchone()
+    return {"cmd_id": row[0], "device_id": row[1], "result": row[2], "state": row[3]}
+
+
+def fail_pending_commands(done_at):
+    """앱 시작 때: 처리 중으로 남은 명령을 failed로. 바꾼 줄 수를 돌려줌."""
+    return conn.execute("UPDATE commands SET result='failed', done_at=? WHERE result='pending'", (done_at,)).rowcount
+
+
+def last_state(device_id):
+    """기기가 마지막으로 보고한 state (없으면 None)."""
+    row = conn.execute(
+        "SELECT json_extract(data, '$.state') FROM readings WHERE device_id=? ORDER BY received_at DESC, rowid DESC LIMIT 1",
+        (device_id,),
+    ).fetchone()
+    return row[0] if row else None

@@ -7,6 +7,7 @@ from fastapi import FastAPI
 import alerts
 import api
 import auth
+import commands
 import config
 import db
 import devices
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
     ticker = asyncio.create_task(devices.run_ticker())   # 0.5초마다 stale 점검
     door_ticker = asyncio.create_task(alerts.run_ticker())  # 0.5초마다 문 열림 120초 점검
     client = mqtt_client.start(loop, queue)   # ② 그다음 무전기
+    commands.init(client)              #    명령 발송용 무전기 등록 + 남은 pending 정리 (II-4)
     yield
     mqtt_client.stop(client)           # 닫을 때는 반대 순서
     door_ticker.cancel()

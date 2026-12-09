@@ -5,11 +5,13 @@ DB를 읽는 엔드포인트는 모두 async def: sqlite 연결을 만든 MainTh
 """
 import json
 import time
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel
 
 import auth
+import commands
 import db
 import devices
 
@@ -22,6 +24,10 @@ LIMIT_MAX = 10000
 class LoginBody(BaseModel):
     username: str
     password: str
+
+
+class CommandBody(BaseModel):
+    action: Literal["on", "off"]      # 그 밖의 값은 422
 
 
 @router.get("/health")
@@ -97,3 +103,19 @@ async def list_alerts(
          "started_at": started_at, "created_at": created_at, "message": message}
         for i, kind, device_id, room, started_at, created_at, message in db.select_alerts(from_, to)
     ]}
+
+
+@router.post("/devices/{device_id}/commands")
+async def send_command(
+    device_id: str,
+    body: CommandBody,
+    idempotency_key: str | None = Header(default=None),     # 헤더 Idempotency-Key (선택)
+    user: dict = Depends(auth.manager_only),                 # viewer → 403
+):
+    d = devices.devices.get(device_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="없는 기기입니다")
+    if d["type"] != "vent":
+        raise HTTPException(status_code=422, detail="명령을 받을 수 없는 기기입니다")
+    # 최대 10초 기다리는 동안에도 다른 요청 · 메시지 처리는 계속 돌아감 (await)
+    return await commands.execute(d, body.action, idempotency_key)

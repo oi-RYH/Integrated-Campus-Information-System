@@ -126,6 +126,26 @@
     - 경합 없음: 요청 처리는 asyncio 단일 스레드, "찾기 → 저장" 사이에 await 없음
     - 재시작: 완료된 줄은 DB에 남아 10분 규칙 유지. 시작 시 남은 pending은 failed로 바꿈 (결과를 확인할 방법이 없음)
     - 버린 대안: 메모리의 처리 중 명부 + 표 (명부가 둘이라 복잡, 재시작하면 처리 중 소실)
+- 구현 (`app/commands.py`, `commands` 표):
+    - cmd_id: `c-` + 무작위 16진수 12자. 명령마다 새로 만듦
+    - 대기함: 메모리 dict (cmd_id → 요청한 action, 받은 ack, 상태 확인 여부). 응답을 기다리는 동안만 존재
+    - ack는 `ingest`가 ack 토픽에서, 측정값은 검증을 통과한 vent 메시지에서 대기함에 넣음 (중복 메시지도 확인에 사용)
+    - 2-10초 사이에 ack가 먼저 오면 "acked" (계약: acked = ack 수신). 측정값이 이미 있으면 2초에 "state_confirmed"로 끝나므로, 이 경우는 측정값이 유실됐을 때만 생김
+    - ack의 result가 ok가 아니면(rejected) 즉시 "failed"
+    - 응답의 state: acked는 ack의 state, state_confirmed는 요청한 action, failed는 기기가 마지막으로 보고한 state (확인된 적 없으면 null)
+    - Idempotency-Key 범위: 같은 기기 + 같은 키 + 10분 안. 키가 없으면 매번 새 명령
+    - 기기가 offline · stale이어도 명령은 보냄: 표시된 상태가 실제보다 늦을 수 있고, 못 받았으면 10초 뒤 failed로 드러남
+    - 브로커와 끊겨 있으면 보내지 않고 바로 failed: 끊긴 채 발행하면 클라이언트 라이브러리가 쌓아 뒀다가 재접속 때 보내서, 실패로 응답한 명령이 한참 뒤에 실행될 수 있음
+- 실측:
+    - 정상: acked, 응답 0.04-0.05초
+    - no-ack: state_confirmed, 응답 2.01초
+    - slow-ack 12초: state_confirmed 2.01초, cmd 1건, 상태 뒤집힘 0. 12초 뒤 온 ack는 "늦은 ack" 로그만
+    - slow-ack 1초: acked 1.06초
+    - 기기 끊김(drop): failed 10.01초, cmd 1건
+    - 처리 중(no-ack)에 같은 키 5개 동시 요청: cmd_id 1개, cmd 1건, 5개 모두 같은 응답
+    - 처리 중 앱 재시작: 시작할 때 pending 1건 → failed, 같은 키 재요청은 그 failed를 돌려주고 cmd를 보내지 않음
+- 한계:
+    - failed는 "확인하지 못함"이지 "실행되지 않음"이 아님. 기기는 명령을 실행했는데 ack와 측정값이 둘 다 유실된 경우에도 failed가 됨. 다음 정기 측정값(30초 주기)으로 화면의 state는 맞춰짐
 
 ### 5. Topic Parsing
 

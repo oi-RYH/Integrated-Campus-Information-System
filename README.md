@@ -38,9 +38,9 @@
     │		> 2026-12-09			서로 독립
     ●  ✅  9   경보               ┘
     │		> 2026-12-09
-    ●  ▶   10  로그인 · 조회 API
-    │
-    ●  ⬜  11  환기장치 제어        ┐ 
+    ●  ✅  10  로그인 · 조회 API
+    │		> 2026-12-09
+    ●  ▶   11  환기장치 제어        ┐ 
     │							서로 독립
     ●  ⬜  12  실시간 SSE         ┘
     │
@@ -179,7 +179,7 @@
 		> 2026-12-09
 ```
 
-#### 10. 로그인 · 조회 API ⬜
+#### 10. 로그인 · 조회 API ✅
 
 ```text
 ├─ ✅ 10a  JWT 로그인 (viewer · manager), 서명 키 무작위 생성
@@ -193,11 +193,12 @@
 #### 11. 환기장치 제어 ⬜
 
 ```text
-├─ ⬜ 11a  POST /devices/{id}/commands — manager만, cmd_id 발행
-│
-├─ ⬜ 11b  acked · state_confirmed · failed, 15초 안 응답
-│
-└─ ⬜ 11c  Idempotency-Key 10분 재사용 · 고장 확인 (no-ack · slow-ack)
+├─ ✅ 11a  POST /devices/{id}/commands — manager만, cmd_id 발행
+│		> 2026-12-09
+├─ ✅ 11b  acked · state_confirmed · failed, 15초 안 응답
+│		> 2026-12-09
+└─ ✅ 11c  Idempotency-Key 10분 재사용 · 고장 확인 (no-ack · slow-ack)
+		> 2026-12-09
 ```
 
 #### 12. 실시간 SSE ⬜

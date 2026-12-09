@@ -2,6 +2,7 @@
 import logging
 
 import alerts
+import commands
 import db
 import devices
 import validate
@@ -30,10 +31,11 @@ def handle(item):
             devices.on_status(item)
         return
 
+    if item["tail"] == "ack":
+        commands.on_ack(item)      # 기다리는 명령이 있으면 대기함에 넣음 (II-4)
+        return
+
     if item["tail"] != "data":
-        # ack는 11단계에서 처리. 지금은 기록만
-        payload = item["payload"].decode("utf-8", errors="replace")
-        log.info("[%s] %s/%s %s", item["tail"], item["type"], item["device_id"], payload[:80])
         return
 
     msg, reason = validate.check(item["type"], item["payload"])
@@ -46,6 +48,8 @@ def handle(item):
     with db.conn:
         new = db.insert_reading(item["device_id"], msg, item["received_at"])
         devices.on_data(item)  # 중복(dup)도 기기가 살아 있다는 증거라 last_seen 갱신
+        if item["type"] == "vent":
+            commands.on_reading(item["device_id"], msg["data"])  # 명령 결과를 state로 확인 (II-4)
         if new:
             # 경보 판정은 새 메시지만 (II-3). 경보가 나면 측정값과 같은 트랜잭션으로 저장됨
             alerts.on_reading(item["device_id"], item["type"], msg["data"], item["received_at"])
