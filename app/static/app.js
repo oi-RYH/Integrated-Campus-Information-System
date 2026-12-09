@@ -16,6 +16,8 @@ const $ = id => document.getElementById(id);
    sessionStorage: 새로고침해도 남고, 탭을 닫으면 사라짐 */
 let session = null;
 let serverSkew = 0;                   // 서버 시계 − 브라우저 시계 (ms)
+let skewKnown = false;
+const STALE = new Error("stale");     // 옛 세션의 요청에 대한 응답이라는 표시
 
 function loadSession() {
   try {
@@ -34,12 +36,19 @@ function saveSession(s) {
 /* ── API 호출: 토큰을 헤더에 붙이고, 401이면 로그인 화면으로 ──── */
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
+  const token = session ? session.token : null;       // 보낼 때의 토큰을 기억해 둠
   if (session) headers["Authorization"] = "Bearer " + session.token;
   if (options.body) headers["Content-Type"] = "application/json";
   const res = await fetch(API + path, { ...options, headers });
-  // 응답의 Date 헤더로 서버 시계와 브라우저 시계의 차이를 어림 (1초 단위). 상세 그래프의 "지금" 위치에 씀
+  // 그 사이에 로그아웃했거나 다른 계정으로 다시 들어왔으면 이 응답은 옛 세션의 것 → 버림
+  if (token && (!session || session.token !== token)) throw STALE;
+  // 응답의 Date 헤더로 서버 시계와 브라우저 시계의 차이를 어림. 상세 그래프의 "지금" 위치와 시각 표시에 씀
+  // 헤더는 초 아래를 버리므로 어림값은 늘 조금 작게 나옴 → 본 것 중 가장 큰 값이 실제에 가장 가까움
   const stamp = Date.parse(res.headers.get("date") || "");
-  if (Number.isFinite(stamp)) serverSkew = stamp - Date.now();
+  if (Number.isFinite(stamp)) {
+    serverSkew = skewKnown ? Math.max(serverSkew, stamp - Date.now()) : stamp - Date.now();
+    skewKnown = true;
+  }
   if (res.status === 401 && session) {
     // 토큰이 만료됐거나 서버의 서명 키가 바뀜 → 다시 로그인
     logout("로그인이 만료되었습니다. 다시 로그인해 주세요.");
@@ -75,6 +84,8 @@ function logout(message = "") {
   alertPage = 0;
   // 표를 비움: 다음에 다른 계정(역할)으로 들어오면 단추 유무가 달라지므로 처음부터 다시 만듦
   rows.clear();
+  opened = 0;                           // 다음 로그인 뒤의 첫 접속을 "다시 연결"로 세지 않게
+  skewKnown = false;
   detail.id = null;
   document.title = TITLE;
   shape = "";
@@ -126,7 +137,7 @@ const KIND = {
 };
 /* 모르는 종류: data의 첫 번째 숫자를 보여 줌 */
 const OTHER = { value: d => Object.values(d).find(isNum), unit: "", dp: 1 };
-const kindOf = type => KIND[type] || OTHER;
+const kindOf = type => (Object.hasOwn(KIND, type) ? KIND[type] : OTHER);     // hasOwn: 종류 이름이 toString 같은 글자여도 안전
 
 /* 서버에서 온 글자는 반드시 textContent로 넣음: 기기 이름은 MQTT 토픽에서 온 값이라 태그로 해석되면 안 됨 */
 function el(tag, className, text) {
@@ -177,18 +188,19 @@ async function loadDevices() {
     if (!res.ok) throw new Error(String(res.status));
     renderDevices(await res.json());
   } catch (e) {
-    if (session) note("기기 목록을 불러오지 못했습니다.", true);   // 401이면 api()가 이미 로그인 화면으로 보냄
+    if (e !== STALE && session) note("기기 목록을 불러오지 못했습니다.", true);   // 401이면 api()가 이미 로그인 화면으로 보냄
   }
 }
 
 function renderDevices(list) {
+  if (!session) return;                 // 로그아웃한 뒤에 도착한 목록
   note(list.length ? "" : "아직 들어온 기기가 없습니다. 센서가 메시지를 보내면 여기에 나타납니다.");
   // 방 이름순, 방 안에서는 기기 이름순
   list.sort((a, b) => a.room.localeCompare(b.room) || a.device_id.localeCompare(b.device_id));
   const next = list.map(d => `${d.room}/${d.device_id}/${d.type}`).join("|");
   if (next !== shape) {
-    shape = next;
     buildRooms(list);
+    shape = next;                       // 다 만든 뒤에 기록: 만들다 실패하면 다음에 다시 만듦
   }
   for (const d of list) {
     const row = rows.get(d.device_id);
@@ -269,6 +281,7 @@ function buildRooms(list) {
       const before = old.get(d.device_id);
       const row = { device: d, seen: d.last_seen, points: before ? before.points : [], asked: before ? before.asked : false,
                     busy: before ? before.busy : false, note: before ? before.note : "", hint: before ? before.hint : null,
+                    noteUntil: before ? before.noteUntil : 0, alarmUntil: before ? before.alarmUntil : 0,
                     tr, value, unit, sub, line, button, agoCell, pill };
       rows.set(d.device_id, row);
       paintValue(row);
@@ -280,7 +293,7 @@ function buildRooms(list) {
 
 function paintStatus(row) {
   const status = row.device.status;
-  const known = status in STATUS_KO;
+  const known = Object.hasOwn(STATUS_KO, status);
   row.tr.className = (known ? `is-${status}` : "") + (row.alarmUntil > Date.now() ? " is-alarm" : "");
   row.pill.className = known ? `st st-${status}` : "st";
   row.pill.textContent = known ? STATUS_KO[status] : "확인 중";
@@ -304,7 +317,14 @@ function updateAges() {
 }
 
 /* ── 값과 작은 그래프 ────────────────────────────────────────
-   기기마다 최근 점 30개: {seq, ts, v, data}. v는 종류별 대표값(숫자, 또는 상태 글자) */
+   기기마다 최근 점 30개: {seq, ts, v, data}. ts는 서버가 받은 시각, v는 종류별 대표값(숫자, 또는 상태 글자) */
+/* 점의 시각 = 서버가 받은 시각. 기기가 적어 보낸 ts는 틀릴 수 있어(시계가 어긋난 기기) 순서와 위치에 쓰지 않음
+   과거 값에는 received_at이 들어 있고, 실시간 값은 지금 도착했으니 "서버의 지금"으로 둠 (앞 점보다 이르지는 않게) */
+function arrival(item, points) {
+  if (isNum(item.received_at)) return item.received_at;
+  return Math.max(serverNow(), points.length ? points[points.length - 1].ts : 0);
+}
+
 function addPoints(row, items) {
   const kind = kindOf(row.device.type);
   const seen = new Set(row.points.map(p => p.seq));
@@ -312,7 +332,7 @@ function addPoints(row, items) {
     if (seen.has(item.seq) || !item.data || typeof item.data !== "object") continue;
     const v = kind.value(item.data);
     if (kind.states ? !kind.states.includes(v) : !isNum(v)) continue;
-    row.points.push({ seq: item.seq, ts: item.ts, v, data: item.data });
+    row.points.push({ seq: item.seq, ts: arrival(item, row.points), v, data: item.data });
     seen.add(item.seq);
   }
   row.points.sort((a, b) => a.ts - b.ts);
@@ -384,9 +404,9 @@ function thin(items, gapMs) {
   const out = [];
   let lastTs = -Infinity;
   for (const item of items) {
-    if (item.ts - lastTs >= gapMs) {
+    if (item.received_at - lastTs >= gapMs) {
       out.push(item);
-      lastTs = item.ts;
+      lastTs = item.received_at;
     }
   }
   return out;
@@ -421,8 +441,13 @@ function onStreamOpen() {
   $("live").hidden = false;
   $("live").textContent = "실시간";
   $("live").classList.remove("is-down");
-  // 다시 연결된 경우: 끊긴 동안 바뀐 상태를 놓쳤을 수 있으니 목록을 새로 받음
-  if (opened++ > 0) { loadDevices(); loadAlerts(); }
+  // 다시 연결된 경우: 끊긴 동안의 상태 · 경보 · 값을 놓쳤으니 새로 받음
+  if (opened++ > 0) {
+    for (const row of rows.values()) row.asked = false;     // 끊긴 동안의 값을 /readings로 다시 채움
+    loadDevices();
+    loadAlerts();
+    if (detail.id) loadDetail();
+  }
 }
 
 function onStreamError() {
@@ -471,7 +496,7 @@ function onStatus(event) {
   row.device.status = item.status;
   paintStatus(row);
   if (item.device_id === detail.id) drawDetail();
-  if (item.status !== "online" && item.status in STATUS_KO) scene.badge("sim", `${item.device_id} ${STATUS_KO[item.status]}`);
+  if (item.status !== "online" && Object.hasOwn(STATUS_KO, item.status)) scene.badge("sim", `${item.device_id} ${STATUS_KO[item.status]}`);
 }
 
 /* ── 기기 상세: 큰 그래프 ─────────────────────────────────────
@@ -481,7 +506,7 @@ const RANGES = [["5분", 5 * 60e3], ["30분", 30 * 60e3], ["1시간", 3600e3], [
 const RANGES_IMU = [["1분", 60e3], ["5분", 5 * 60e3]];     // imu는 1초에 여러 건이고 한 건이 커서 짧게만
 const rangesOf = type => (type === "imu" ? RANGES_IMU : RANGES);
 const fieldsOf = type => { const k = kindOf(type); return [k, ...(k.more || [])]; };
-const detail = { id: null, field: 0, range: 1, points: [], seqs: new Set(), limit: undefined, hover: null, loading: false, load: 0, geom: null };
+const detail = { id: null, field: 0, range: 1, points: [], seqs: new Set(), limit: undefined, hover: null, loading: false, failed: false, load: 0, geom: null };
 const TITLE = document.title;
 
 const serverNow = () => Date.now() + serverSkew;
@@ -494,12 +519,20 @@ function route() {
 
 function showView() {
   if (!session) return;
+  // "#/…"로 시작하지 않는 주소(#main 같은 건너뛰기 링크)는 화면 전환이 아님
+  if (location.hash.length > 1 && !location.hash.startsWith("#/")) return;
   const id = route();
   const row = id ? rows.get(id) : null;
+  const leaving = !row && detail.id ? rows.get(detail.id) : null;
   $("view-dash").hidden = !!row;
   $("view-detail").hidden = !row;
   document.title = row ? `${id} 추이, ${TITLE}` : TITLE;
-  if (!row) { detail.id = null; return; }
+  if (!row) {
+    detail.id = null;
+    // 상세에서 돌아왔으면 들어갈 때 누른 기기 이름으로 초점을 되돌림
+    if (leaving) { const back = leaving.tr.querySelector(".id a"); if (back) back.focus({ preventScroll: true }); }
+    return;
+  }
   if (detail.id === id) return;
   detail.id = id;
   detail.field = 0;
@@ -516,7 +549,10 @@ function segment(box, labels, on, pick) {
     const button = el("button", "btn btn-quiet", label);
     button.type = "button";
     button.setAttribute("aria-pressed", String(i === on));
-    button.addEventListener("click", () => pick(i));
+    button.addEventListener("click", () => {
+      pick(i);                          // 단추들을 새로 만드므로
+      if (box.children[i]) box.children[i].focus();     // 같은 자리의 새 단추로 초점을 되돌림
+    });
     box.append(button);
   });
 }
@@ -539,7 +575,7 @@ function addDetailItems(items) {
     const v = fields.map(f => f.value(item.data));
     if (kind.states ? !kind.states.includes(v[0]) : !isNum(v[0])) continue;
     detail.seqs.add(item.seq);
-    detail.points.push({ seq: item.seq, ts: item.ts, v });
+    detail.points.push({ seq: item.seq, ts: arrival(item, detail.points), v });
     if (kind.limit) detail.limit = kind.limit(item.data);
   }
   detail.points.sort((a, b) => a.ts - b.ts);
@@ -581,9 +617,10 @@ async function loadDetail() {
   drawDetail();
 }
 
-/* 점이 그래프 폭보다 훨씬 많으면 2px 칸마다 가장 낮은 점과 높은 점만 남김 (짧은 튐이 사라지지 않게) */
-function envelope(points, value, x) {
-  if (points.length < 600) return points;
+/* 점이 그래프 폭(px)보다 많으면 2px 칸마다 가장 낮은 점과 높은 점만 남김 (짧은 튐이 사라지지 않게)
+   처음과 마지막 점은 꼭 남김: 선의 끝이 "지금 값" 표시와 어긋나지 않게 */
+function envelope(points, value, x, width) {
+  if (points.length <= width) return points;
   const out = [];
   let slot = null, lo = null, hi = null;
   const flush = () => { if (lo) out.push(...(lo === hi ? [lo] : lo.ts < hi.ts ? [lo, hi] : [hi, lo])); };
@@ -594,6 +631,18 @@ function envelope(points, value, x) {
     if (value(p) > value(hi)) hi = p;
   }
   flush();
+  if (out[0] !== points[0]) out.unshift(points[0]);
+  if (out[out.length - 1] !== points[points.length - 1]) out.push(points[points.length - 1]);
+  return out;
+}
+
+/* 눈금: 1 · 2 · 5 단위의 딱 떨어지는 값. 표시 자릿수(dp)보다 잘게 나누지 않음 (같은 숫자가 여러 줄에 찍히지 않게) */
+function niceTicks(lo, hi, dp) {
+  const raw = (hi - lo) / 4, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = [1, 2, 5, 10].map(k => k * mag).find(s => s >= raw) || raw;
+  step = Math.max(step, Math.pow(10, -dp));
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toFixed(dp + 2));
   return out;
 }
 
@@ -613,7 +662,7 @@ function drawDetail() {
   // 머리: 지금 값 · 상태 · 수신
   $("d-val").textContent = last ? text(value(last)) : "–";
   $("d-unit").textContent = last && f.unit ? f.unit : "";
-  const known = d.status in STATUS_KO;
+  const known = Object.hasOwn(STATUS_KO, d.status);
   $("d-st").className = known ? `st st-${d.status}` : "st";
   $("d-st").textContent = known ? STATUS_KO[d.status] : "확인 중";
   $("d-ago").textContent = `${ago(row.seen)} 수신`;
@@ -628,9 +677,10 @@ function drawDetail() {
     for (const p of points) { const v = value(p); if (v < a) a = v; if (v > b) b = v; }
     // 기준선은 값이 가까이 갔을 때만 범위에 넣음 (평소에 넣으면 그래프가 바닥에 붙은 한 줄이 됨)
     if (limit !== null && b >= limit * 0.6) { limitShown = true; a = Math.min(a, limit); b = Math.max(b, limit); }
-    const pad = (b - a) * 0.1 || Math.abs(a) * 0.02 || 1;
-    lo = a - pad; hi = b + pad;
-    ticks = [0, 1, 2, 3, 4].map(i => lo + (hi - lo) * i / 4);
+    const pad = Math.max((b - a) * 0.1, Math.pow(10, -f.dp));
+    lo = a >= 0 ? Math.max(0, a - pad) : a - pad;       // 음수가 없는 값(인원 · ppm 등)의 축은 0 아래로 내려가지 않음
+    hi = b + pad;
+    ticks = niceTicks(lo, hi, f.dp);
   }
   const x = p => m.l + (p.ts - t0) / span * (W - m.l - m.r);
   const y = v => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b);
@@ -647,7 +697,7 @@ function drawDetail() {
   if (limitShown) g += `<line class="limit" x1="${m.l}" x2="${W - m.r}" y1="${n1(y(limit))}" y2="${n1(y(limit))}"/><text class="limit-t" x="${m.l + 6}" y="${n1(y(limit) - 5)}">경보 기준 ${text(limit)}${f.unit}</text>`;
   let hit = null;
   if (points.length) {
-    const drawn = step ? points : envelope(points, value, x);
+    const drawn = step ? points : envelope(points, value, x, W - m.l - m.r);
     const coords = [];
     drawn.forEach((p, i) => {
       coords.push(`${n1(x(p))},${n1(y(value(p)))}`);
@@ -658,7 +708,10 @@ function drawDetail() {
     const ly = y(value(last));
     g += `<line class="nowline" x1="${m.l}" x2="${W - m.r}" y1="${n1(ly)}" y2="${n1(ly)}"/><rect class="now-box" x="${W - m.r + 4}" y="${n1(ly - 10)}" width="${m.r - 6}" height="20" rx="6"/><text class="now-t" x="${W - m.r / 2 + 1}" y="${n1(ly + 4)}" text-anchor="middle">${text(value(last))}</text>`;
     if (detail.hover !== null) {
-      hit = points.reduce((best, p) => (Math.abs(p.ts - detail.hover) < Math.abs(best.ts - detail.hover) ? p : best));
+      // hover는 그래프 폭에서의 비율(0~1): 마우스를 가만히 두면 십자선도 그 자리에 있음
+      const at = t0 + detail.hover * span;
+      if (step) hit = points.filter(p => p.ts <= at).pop() || points[0];        // 상태값: 그 시점에 유효하던 상태
+      else hit = points.reduce((best, p) => (Math.abs(p.ts - at) < Math.abs(best.ts - at) ? p : best));
       g += `<line class="cursor" x1="${n1(x(hit))}" x2="${n1(x(hit))}" y1="${m.t}" y2="${H - m.b}"/><line class="cursor" x1="${m.l}" x2="${W - m.r}" y1="${n1(y(value(hit)))}" y2="${n1(y(value(hit)))}"/>`;
     }
     const mark = hit || last;
@@ -668,7 +721,7 @@ function drawDetail() {
     g += `<text x="${(W + m.l - m.r) / 2}" y="${H / 2}" text-anchor="middle">${message}</text>`;
   }
   svg.innerHTML = g;                   // 숫자와 이 파일에 적어 둔 글자만 들어감 (서버가 준 글자는 없음)
-  detail.geom = { t0, span, left: m.l, width: W - m.l - m.r };
+  detail.geom = { left: m.l, width: W - m.l - m.r };
 
   const shown = hit || last;
   $("d-read-k").textContent = hit ? "가리킨 값" : "마지막 값";
@@ -703,8 +756,7 @@ function onChartMove(event) {
   const q = detail.geom;
   if (!q) return;
   const box = event.currentTarget.getBoundingClientRect();
-  const k = Math.min(1, Math.max(0, (event.clientX - box.left - q.left) / q.width));
-  detail.hover = q.t0 + k * q.span;
+  detail.hover = Math.min(1, Math.max(0, (event.clientX - box.left - q.left) / q.width));
   drawDetail();
 }
 
@@ -723,6 +775,7 @@ function startScene() {
 function syncPause() {
   $("pause").setAttribute("aria-pressed", String(scene.paused));
   $("pause").textContent = scene.paused ? "흐름 재생" : "흐름 멈춤";
+  $("scene").classList.toggle("is-paused", scene.paused);       // 안테나 전파 움직임도 같이 멈춤
 }
 
 function flowReading() {
@@ -761,15 +814,15 @@ async function sendCommand(row) {
     });
     if (res.ok) {
       const body = await res.json();
-      row.note = RESULT_KO[body.result] || body.result;
+      row.note = Object.hasOwn(RESULT_KO, body.result) ? RESULT_KO[body.result] : String(body.result);
       if (body.state) row.hint = body.state;
       if (body.result === "acked") scene.send(["sim-broker", "broker-app", "app-browser"], "ack", 450);   // ack가 돌아오는 길
       if (body.result === "failed") scene.badge("sim", "응답 없음");
     } else {
       row.note = res.status === 403 ? "권한이 없습니다" : `명령 실패 (${res.status})`;
     }
-  } catch {
-    if (!session) return;               // 401: 이미 로그인 화면으로 돌아감
+  } catch (e) {
+    if (e === STALE || !session) return;      // 로그아웃했거나 이미 로그인 화면으로 돌아감
     row.note = "명령을 보내지 못했습니다";
   }
   // 표가 다시 만들어졌을 수 있으니 지금 화면에 있는 줄을 찾아 고침
@@ -829,7 +882,7 @@ function renderAlerts(freshId) {
     const whoLink = el("a", "", a.device_id);
     whoLink.href = detailHref(a.device_id);
     who.append(whoLink);
-    tr.append(el("td", "when", clock(a.started_at)), what, el("td", "", a.room), who);
+    tr.append(el("td", "when", clock(a.started_at - serverSkew)), what, el("td", "", a.room), who);     // 다른 시각 표시와 같이 브라우저 시계로 맞춤
     body.append(tr);
   }
   $("pager").hidden = list.length <= ALERT_PAGE;
@@ -843,7 +896,7 @@ function onAlert(event) {
   try { a = JSON.parse(event.data); } catch { return; }
   if (alerts.has(a.alert_id)) return;
   alerts.set(a.alert_id, a);
-  renderAlerts(a.alert_id);           // 다른 쪽을 보고 있으면 그 쪽에 그대로 두고 건수만 늘어남
+  renderAlerts(a.alert_id);           // 쪽 번호는 그대로 둠 (1쪽으로 끌려가지 않음). 줄은 한 칸씩 밀림
   scene.send(["sim-broker", "broker-app", "app-browser"], "alert");
   scene.badge("app", `경보 ${a.type}`);
   const row = rows.get(a.device_id);
@@ -904,8 +957,9 @@ async function start() {
   try {
     const res = await api("/devices");
     enterDashboard(res.ok ? await res.json() : null);
-  } catch {
-    if (session) logout("서버에 연결할 수 없습니다.");
+  } catch (e) {
+    // 서버에 닿지 않는 것은 로그인이 틀린 것과 다름 → 세션은 두고 화면을 띄움 (목록은 "다시 시도", 실시간은 스스로 다시 접속)
+    if (e !== STALE && session) enterDashboard(null);
   }
 }
 

@@ -87,6 +87,8 @@ thead th { color: var(--color-muted); font-weight: 400; font-size: var(--text-xs
 .diagram text { font-family: var(--font-body); }
 .waves path { animation: wave 1.6s ease-out infinite; }
 .waves path:nth-child(2) { animation-delay: 0.25s; }
+.is-paused .waves path { animation: none; opacity: 0.4; }
+#main:focus { outline: none; }
 @keyframes wave { 0% { opacity: 0; } 30% { opacity: 1; } 100% { opacity: 0; } }
 
 /* ── 경보: 최신이 위, 5건씩 ─────────────────────── */

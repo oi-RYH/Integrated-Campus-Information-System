@@ -248,7 +248,10 @@ function createScene(svg) {
     /* 블록 위에 잠깐 뜨는 표시 (경보 등) */
     badge(node, text, ms = 4000) {
       if (document.hidden) return;
-      const [x, y] = N[node].c, g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      // 같은 블록에 표시가 여럿이면 위로 쌓음 (겹쳐서 가려지지 않게)
+      const stack = badges.querySelectorAll(`[data-node="${node}"]`).length;
+      const [x, y0] = N[node].c, y = y0 - stack * 40, g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      g.setAttribute("data-node", node);
       const w = textW(text) * 1.5 + 28;
       g.innerHTML = paint(`<rect x="${x - w / 2}" y="${y - 150}" width="${w}" height="34" rx="17" fill="var(--packet-alert)" stroke="${INK}" stroke-width="2"/>
         <text x="${x}" y="${y - 126.5}" text-anchor="middle" font-size="19" font-weight="800" fill="${INK}"></text>`);
