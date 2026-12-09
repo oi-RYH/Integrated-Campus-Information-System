@@ -198,10 +198,12 @@ function renderDevices(list) {
   // 방 이름순, 방 안에서는 기기 이름순
   list.sort((a, b) => a.room.localeCompare(b.room) || a.device_id.localeCompare(b.device_id));
   const next = list.map(d => `${d.room}/${d.device_id}/${d.type}`).join("|");
+  if (scene) scene.setDevices(list);    // 구성도의 건물 안에도 같은 방 · 센서를 그림
   if (next !== shape) {
     buildRooms(list);
     shape = next;                       // 다 만든 뒤에 기록: 만들다 실패하면 다음에 다시 만듦
   }
+  for (const row of rows.values()) paintValue(row);      // 건물을 새로 지었으면 센서 그림에 값을 다시 입힘
   for (const d of list) {
     const row = rows.get(d.device_id);
     row.device = d;
@@ -225,8 +227,10 @@ function buildRooms(list) {
     byRoom.get(d.room).push(d);
   }
   for (const [room, devices] of byRoom) {
+    // 방 하나 = 제목 + 세로로 넘겨 보는 표 (기기가 많아도 화면 전체는 늘어나지 않음)
     const table = el("table", "room");
-    const caption = el("caption");
+    table.setAttribute("aria-label", room);
+    const card = el("div", "room-box"), caption = el("div", "room-hd"), scroller = el("div", "room-scroll");
     caption.append(el("b", "", room), el("span", "", `기기 ${devices.length}대`));
     const head = el("tr");
     for (const [label, cls] of [["기기", ""], ["값", ""], ["추이", ""], ["수신", "ago"], ["상태", "state"]]) {
@@ -286,8 +290,10 @@ function buildRooms(list) {
       rows.set(d.device_id, row);
       paintValue(row);
     }
-    table.append(caption, thead, tbody);
-    box.append(table);
+    table.append(thead, tbody);
+    scroller.append(table);
+    card.append(caption, scroller);
+    box.append(card);
   }
 }
 
@@ -348,6 +354,11 @@ function paintValue(row) {
   row.unit.textContent = last && kind.unit ? kind.unit : "";
   row.sub.textContent = row.note || (last && kind.sub ? kind.sub(last.data) : "");
   if (row.line) row.line.setAttribute("points", sparkPoints(row.points, kind));
+  // 구성도의 센서 그림에도 지금 값을 알림 (문 열림 · 환풍기 켜짐 · 기준 대비 크기)
+  if (scene) {
+    const limit = last && kind.limit ? kind.limit(last.data) : null;
+    scene.setValue(row.device.device_id, kind.states ? { state: shown || null } : { ratio: last && isNum(limit) && limit > 0 ? last.v / limit : null });
+  }
   if (row.button) {
     row.button.textContent = shown === "on" ? "끄기" : "켜기";
     row.button.disabled = row.busy || !kind.states.includes(shown);     // 상태를 아직 모르면 누를 수 없음
@@ -468,7 +479,8 @@ function onReading(event) {
   const row = rows.get(item.device_id);
   if (!row) { loadDevices(); return; }      // 처음 보는 기기: 목록을 새로 받아 표에 넣음
   row.seen = Date.now();
-  flowReading();
+  scene.reading(item.device_id);        // 병정이 들고 갈 측정값 한 건 (10건이 모이면 한 명 출발)
+  scene.ping(item.device_id);
   if (item.device_id === detail.id) addDetailItems([item]);
   if (!row.busy) row.hint = null;           // 실제 측정값이 왔으니 응답으로 추측한 상태는 버림
   addPoints(row, [item]);
@@ -763,9 +775,7 @@ function onChartMove(event) {
 /* ── 구성도 ───────────────────────────────────────────────
    쪽지는 "방금 이런 일이 있었다"를 다시 보여 주는 그림임: 브라우저가 이벤트를 받은 순간에 sim에서 출발시킴
    (실제 메시지는 그 전에 이미 sim → mosquitto → app → DB를 지나 화면에 도착해 있음) */
-const FLOW_GAP_MS = 300;              // 측정값 쪽지는 0.3초에 하나까지만 그림 (값이 몰려와도 화면이 밀리지 않게)
 let scene = null;
-let flowAt = 0;
 
 function startScene() {
   if (!scene) scene = createScene($("scene"));
@@ -778,13 +788,7 @@ function syncPause() {
   $("scene").classList.toggle("is-paused", scene.paused);       // 안테나 전파 움직임도 같이 멈춤
 }
 
-function flowReading() {
-  const now = Date.now();
-  if (now - flowAt < FLOW_GAP_MS) return;
-  flowAt = now;
-  scene.send(["sim-broker", "broker-app", "app-db"], "reading");             // 받아서 장부에 적고
-  setTimeout(() => scene.send(["app-browser"], "push", 500), 1300);         // 화면으로 내보냄
-}
+
 
 /* ── 환풍기 명령 (manager) ───────────────────────────────────
    응답: {cmd_id, result, state}. result = acked(기기가 응답) · state_confirmed(응답은 없었지만 상태로 확인) · failed
@@ -805,7 +809,7 @@ async function sendCommand(row) {
   row.noteUntil = 0;
   row.note = "명령 보내는 중";
   paintValue(row);
-  scene.send(["browser-app", "app-broker", "broker-sim"], "cmd", 450);        // 명령이 가는 길
+  scene.send(["browser-app", "app-broker", "broker-sim"], "cmd");        // 명령이 가는 길
   try {
     const res = await api(`/devices/${encodeURIComponent(row.device.device_id)}/commands`, {
       method: "POST",
@@ -816,7 +820,7 @@ async function sendCommand(row) {
       const body = await res.json();
       row.note = Object.hasOwn(RESULT_KO, body.result) ? RESULT_KO[body.result] : String(body.result);
       if (body.state) row.hint = body.state;
-      if (body.result === "acked") scene.send(["sim-broker", "broker-app", "app-browser"], "ack", 450);   // ack가 돌아오는 길
+      if (body.result === "acked") scene.send(["sim-broker", "broker-app", "app-browser"], "ack");   // ack가 돌아오는 길
       if (body.result === "failed") scene.badge("sim", "응답 없음");
     } else {
       row.note = res.status === 403 ? "권한이 없습니다" : `명령 실패 (${res.status})`;
@@ -897,7 +901,7 @@ function onAlert(event) {
   if (alerts.has(a.alert_id)) return;
   alerts.set(a.alert_id, a);
   renderAlerts(a.alert_id);           // 쪽 번호는 그대로 둠 (1쪽으로 끌려가지 않음). 줄은 한 칸씩 밀림
-  scene.send(["sim-broker", "broker-app", "app-browser"], "alert");
+  scene.send([], "alert");               // 경보는 app이 판정하므로 app에서 화면으로 날아감
   scene.badge("app", `경보 ${a.type}`);
   const row = rows.get(a.device_id);
   if (row) {
