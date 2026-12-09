@@ -1,0 +1,99 @@
+"""REST API — 계약 1 · 2절. 모든 경로는 /api/v1 아래, 시각은 epoch 밀리초 정수.
+
+DB를 읽는 엔드포인트는 모두 async def: sqlite 연결을 만든 MainThread에서 실행되게 하려고.
+(FastAPI의 일반 def 엔드포인트는 다른 스레드에서 돌아 같은 연결을 쓸 수 없음)
+"""
+import json
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel
+
+import auth
+import db
+import devices
+
+router = APIRouter(prefix="/api/v1")
+
+LIMIT_DEFAULT = 1000
+LIMIT_MAX = 10000
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+@router.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@router.post("/auth/login")
+async def login(body: LoginBody):
+    result = auth.login(body.username, body.password)
+    if result is None:
+        raise HTTPException(status_code=401, detail="아이디 또는 비밀번호가 틀렸습니다")
+    token, role = result
+    return {"access_token": token, "token_type": "bearer", "role": role}
+
+
+@router.get("/devices")
+async def list_devices(user: dict = Depends(auth.current_user)):
+    # 상태는 응답하는 순간 다시 계산 (0.5초 점검 주기를 기다리지 않음)
+    now = int(time.time() * 1000)
+    return [
+        {"device_id": d["device_id"], "type": d["type"], "room": d["room"],
+         "status": devices.compute(d, now), "last_seen": d["last_seen"]}
+        for d in sorted(devices.devices.values(), key=lambda d: d["device_id"])
+    ]
+
+
+def _parse_cursor(cursor):
+    """커서 = 앞 페이지의 마지막 seq. 숫자가 아니면 422."""
+    try:
+        return int(cursor)
+    except ValueError:
+        try:
+            return float(cursor)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="cursor 형식이 잘못되었습니다")
+
+
+@router.get("/readings")
+async def list_readings(
+    device_id: str,
+    from_: int | None = Query(default=None, alias="from"),      # from은 파이썬 예약어라 이름을 바꿔 받음
+    to: int | None = None,
+    limit: int = Query(default=LIMIT_DEFAULT, ge=1, le=LIMIT_MAX),
+    cursor: str | None = None,
+    user: dict = Depends(auth.current_user),
+):
+    if device_id not in devices.devices:
+        raise HTTPException(status_code=404, detail="없는 기기입니다")
+    after = _parse_cursor(cursor) if cursor else None
+    # 한 건 더 읽어서 다음 페이지가 있는지 확인
+    rows = db.select_readings(device_id, from_, to, after, limit + 1)
+    more = len(rows) > limit
+    rows = rows[:limit]
+    # data는 저장해 둔 JSON 글자를 그대로 끼워 넣음: 받은 그대로 돌려주고, 큰 응답(imu)에서 다시 풀고 묶는 시간을 아낌
+    did = json.dumps(device_id)
+    items = ",".join(
+        f'{{"device_id":{did},"seq":{json.dumps(seq)},"ts":{json.dumps(ts)},"received_at":{received_at},"data":{data}}}'
+        for seq, ts, received_at, data in rows
+    )
+    nxt = json.dumps(str(rows[-1][0])) if more else "null"
+    return Response(content=f'{{"items":[{items}],"next":{nxt}}}', media_type="application/json")
+
+
+@router.get("/alerts")
+async def list_alerts(
+    from_: int | None = Query(default=None, alias="from"),
+    to: int | None = None,
+    user: dict = Depends(auth.current_user),
+):
+    return {"items": [
+        {"alert_id": f"a-{i}", "type": kind, "device_id": device_id, "room": room,
+         "started_at": started_at, "created_at": created_at, "message": message}
+        for i, kind, device_id, room, started_at, created_at, message in db.select_alerts(from_, to)
+    ]}

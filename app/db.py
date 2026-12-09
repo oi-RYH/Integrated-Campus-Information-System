@@ -129,3 +129,34 @@ def door_readings_since_closed(device_id):
         "SELECT received_at, data FROM readings WHERE device_id=? AND rowid>? ORDER BY rowid", (device_id, last_closed)
     ).fetchall()
     return [(t, json.loads(d)) for t, d in rows]
+
+
+def select_readings(device_id, frm, to, after_seq, limit):
+    """조회 API용: seq 오름차순 [(seq, ts, received_at, data 글자)]. frm · to는 received_at 기준(양 끝 포함)."""
+    sql = "SELECT seq, ts, received_at, data FROM readings WHERE device_id=?"
+    args = [device_id]
+    if after_seq is not None:
+        sql += " AND seq>?"
+        args.append(after_seq)
+    if frm is not None:
+        sql += " AND received_at>=?"
+        args.append(frm)
+    if to is not None:
+        sql += " AND received_at<=?"
+        args.append(to)
+    # INDEXED BY: seq 순서로 읽는 색인을 쓰게 고정 (정렬 없이 limit개만 읽고 멈춤)
+    sql = sql.replace("FROM readings", "FROM readings INDEXED BY sqlite_autoindex_readings_1")
+    return conn.execute(sql + " ORDER BY seq LIMIT ?", args + [limit]).fetchall()
+
+
+def select_alerts(frm, to):
+    """조회 API용: 만든 순서대로 [(id, type, device_id, room, started_at, created_at, message)]. frm · to는 created_at 기준."""
+    sql = "SELECT id, type, device_id, room, started_at, created_at, message FROM alerts WHERE 1=1"
+    args = []
+    if frm is not None:
+        sql += " AND created_at>=?"
+        args.append(frm)
+    if to is not None:
+        sql += " AND created_at<=?"
+        args.append(to)
+    return conn.execute(sql + " ORDER BY id", args).fetchall()

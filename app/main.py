@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 import alerts
+import api
+import auth
 import config
 import db
 import devices
@@ -15,6 +17,7 @@ import mqtt_client
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log.info("prefix=%s broker=%s:%s user=%s", config.PREFIX, config.MQTT_HOST, config.MQTT_PORT, config.MQTT_USER)
+    auth.load_secret()                 #    JWT 서명 키 (환경 변수 → 파일 → 새로 생성)
     db.open_db()                       # ① 장부부터 펼치고
     devices.load()                     #    기기 명부 + 앱 시작 시각 (stale 기준)
     alerts.load()                      #    경보 구간 진행 상태를 DB에서 복구 (II-2)
@@ -36,8 +39,4 @@ log = logging.getLogger("app")
 
 
 app = FastAPI(title="Integrated Campus Information System", lifespan=lifespan)
-
-
-@app.get("/api/v1/health")
-def health():
-    return {"status": "ok"}
+app.include_router(api.router)       # /api/v1 아래의 모든 경로 (api.py)
