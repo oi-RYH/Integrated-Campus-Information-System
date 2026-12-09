@@ -44,6 +44,18 @@
 
   <!-- 화면 2: 대시보드 -->
   <div id="view-dash" hidden>
+    <section class="alerts" aria-labelledby="alerts-h">
+      <div class="sec-hd"><h2 id="alerts-h">경보</h2><span class="count" id="alert-count"></span></div>
+      <table>
+        <thead><tr><th scope="col">시각</th><th scope="col">경보</th><th scope="col">방</th><th scope="col">기기</th></tr></thead>
+        <tbody id="alerts"></tbody>
+      </table>
+      <nav class="pager" id="pager" aria-label="경보 쪽 넘김" hidden>
+        <button class="btn btn-quiet" type="button" id="pg-prev">이전</button>
+        <span class="page" id="pg-now"></span>
+        <button class="btn btn-quiet" type="button" id="pg-next">다음</button>
+      </nav>
+    </section>
     <p class="notice" id="rooms-note" role="status" hidden></p>
     <section class="rooms" id="rooms" aria-label="방별 현황"></section>
   </div>

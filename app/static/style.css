@@ -69,6 +69,19 @@ th, td { padding: var(--space-xs) var(--space-xs) var(--space-xs) 0; text-align:
 th:last-child, td:last-child { padding-right: 0; }
 thead th { color: var(--color-muted); font-weight: 400; font-size: var(--text-xs); white-space: nowrap; border-bottom-color: var(--color-ink); }
 
+/* ── 경보: 최신이 위, 5건씩 ─────────────────────── */
+.sec-hd { display: flex; align-items: baseline; justify-content: space-between; min-height: var(--control); padding-top: var(--space-sm); }
+.count { color: var(--color-muted); font-size: var(--text-xs); }
+.alerts td { font-size: var(--text-xs); vertical-align: top; }
+.alerts .when { white-space: nowrap; }
+.alerts .kind { display: block; font-size: var(--text-sm); font-weight: 700; color: var(--color-alarm); }
+.alerts .msg { display: block; color: var(--color-ink-2); }
+.alerts .none { color: var(--color-muted); }
+.alerts tr.new td { animation: flash 1.2s var(--ease-out); }
+@keyframes flash { from { background: var(--color-alarm-wash); } to { background: transparent; } }
+.pager { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-sm); padding-top: var(--space-sm); }
+.page { min-width: 4em; color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; text-align: center; }
+
 /* ── 방별 현황: 방마다 표 하나 ───────────────────── */
 .notice { margin-top: var(--space-lg); color: var(--color-muted); }
 .notice .btn { margin-left: var(--space-sm); }
@@ -78,6 +91,7 @@ thead th { color: var(--color-muted); font-weight: 400; font-size: var(--text-xs
 .room caption span { margin-left: var(--space-xs); color: var(--color-muted); font-size: var(--text-xs); }
 .room td { height: calc(var(--control) + var(--space-md)); }
 .room tbody tr:hover td { background: var(--color-paper-2); }
+.room tr.is-alarm td, .room tbody tr.is-alarm:hover td { background: var(--color-alarm-wash); }
 .room .id { color: var(--color-ink-2); font-size: var(--text-xs); white-space: nowrap; }
 .room .val b { font-size: var(--text-md); font-weight: 800; }
 .room .val small { display: block; color: var(--color-muted); font-size: var(--text-xs); line-height: 1.3; }
@@ -90,5 +104,5 @@ thead th { color: var(--color-muted); font-weight: 400; font-size: var(--text-xs
 .st-online { background: var(--color-ok); } .st-stale { background: var(--color-stale); } .st-offline { background: var(--color-offline); }
 
 @media (max-width: 60rem) { .bar-in { flex-wrap: wrap; padding-block: var(--space-xs); } .sub, .account { display: none; } .rooms { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 40rem) { .spark { width: 48px; } .room .id { white-space: normal; overflow-wrap: anywhere; } .who { flex-wrap: wrap; margin-left: 0; } }
-@media (prefers-reduced-motion: reduce) { .btn { transition: none; } }
+@media (max-width: 40rem) { .alerts th:nth-child(3), .alerts td:nth-child(3) { display: none; } .spark { width: 48px; } .room .id { white-space: normal; overflow-wrap: anywhere; } .who { flex-wrap: wrap; margin-left: 0; } }
+@media (prefers-reduced-motion: reduce) { .btn { transition: none; } .alerts tr.new td { animation: none; } }

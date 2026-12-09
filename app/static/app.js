@@ -1,7 +1,8 @@
 /* 교육기관 통합 정보 시스템 — 대시보드 (브라우저에서 실행)
    13a: 로그인 · 토큰 보관 · 로그아웃
    13b: 기기 목록을 받아 방마다 표로 보여 줌 · 위 막대에 토픽 prefix
-   13c: 실시간 값(SSE) · 수신 시각 · 작은 그래프 */
+   13c: 실시간 값(SSE) · 수신 시각 · 작은 그래프
+   13d: 경보 표(5건씩) · 경보가 난 기기 줄 표시 */
 
 const API = "/api/v1";              // 같은 주소(origin)의 API라서 CORS 설정이 필요 없음
 const KEY = "icis.session";         // sessionStorage 이름표
@@ -53,6 +54,7 @@ function enterDashboard(list) {
   if (list) renderDevices(list);
   else loadDevices();
   loadPrefix();
+  loadAlerts();
   openStream();
   clearInterval(tick);
   tick = setInterval(updateAges, 1000);              // "n초 전"은 1초마다 다시 계산
@@ -60,6 +62,8 @@ function enterDashboard(list) {
 
 function logout(message = "") {
   closeStream();
+  alerts.clear();
+  alertPage = 0;
   clearInterval(tick);
   saveSession(null);
   $("login-error").textContent = message;
@@ -238,13 +242,20 @@ function buildRooms(list) {
 function paintStatus(row) {
   const status = row.device.status;
   const known = status in STATUS_KO;
-  row.tr.className = known ? `is-${status}` : "";
+  row.tr.className = (known ? `is-${status}` : "") + (row.alarmUntil > Date.now() ? " is-alarm" : "");
   row.pill.className = known ? `st st-${status}` : "st";
   row.pill.textContent = known ? STATUS_KO[status] : "확인 중";
 }
 
 function updateAges() {
-  for (const row of rows.values()) row.agoCell.textContent = ago(row.seen);
+  const now = Date.now();
+  for (const row of rows.values()) {
+    row.agoCell.textContent = ago(row.seen);
+    if (row.alarmUntil && row.alarmUntil <= now) {     // 경보 표시 시간이 끝난 줄은 원래 색으로
+      row.alarmUntil = 0;
+      paintStatus(row);
+    }
+  }
 }
 
 /* ── 값과 작은 그래프 ────────────────────────────────────────
@@ -339,6 +350,7 @@ function openStream() {
   stream = new EventSource(`${API}/events?token=${encodeURIComponent(session.token)}`);
   stream.addEventListener("reading", onReading);
   stream.addEventListener("status", onStatus);
+  stream.addEventListener("alert", onAlert);
   stream.addEventListener("open", onStreamOpen);
   stream.addEventListener("error", onStreamError);
 }
@@ -357,7 +369,7 @@ function onStreamOpen() {
   $("live").textContent = "실시간";
   $("live").classList.remove("is-down");
   // 다시 연결된 경우: 끊긴 동안 바뀐 상태를 놓쳤을 수 있으니 목록을 새로 받음
-  if (opened++ > 0) loadDevices();
+  if (opened++ > 0) { loadDevices(); loadAlerts(); }
 }
 
 function onStreamError() {
@@ -401,6 +413,72 @@ function onStatus(event) {
   paintStatus(row);
 }
 
+/* ── 경보 ─────────────────────────────────────────────────
+   서버가 주는 경보 한 건: {alert_id, type, device_id, room, started_at, created_at, message}
+   처음에 /alerts로 전부 받고, 그 뒤로는 실시간 alert 이벤트를 앞에 붙임. 같은 alert_id는 한 번만 */
+const ALERT_PAGE = 5;                 // 한 쪽에 보이는 건수
+const ALARM_MARK_MS = 30 * 1000;      // 경보가 난 기기 줄을 물들여 두는 시간
+const alerts = new Map();             // alert_id → 경보
+let alertPage = 0;
+
+const two = n => String(n).padStart(2, "0");
+function clock(ms) {
+  const d = new Date(ms), today = new Date();
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  return d.toDateString() === today.toDateString() ? time : `${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
+}
+
+async function loadAlerts() {
+  try {
+    const res = await api("/alerts");
+    if (!res.ok) return;
+    for (const a of (await res.json()).items) alerts.set(a.alert_id, a);
+    renderAlerts();
+  } catch {
+    /* 401이면 api()가 이미 로그인 화면으로 보냄 */
+  }
+}
+
+function renderAlerts(freshId) {
+  const list = [...alerts.values()].sort((a, b) => b.created_at - a.created_at);
+  const pages = Math.max(1, Math.ceil(list.length / ALERT_PAGE));
+  alertPage = Math.min(Math.max(alertPage, 0), pages - 1);
+  $("alert-count").textContent = `${list.length}건`;
+  const body = $("alerts");
+  body.replaceChildren();
+  if (!list.length) {
+    const cell = el("td", "none", "아직 경보가 없습니다.");
+    cell.colSpan = 4;
+    const tr = el("tr");
+    tr.append(cell);
+    body.append(tr);
+  }
+  for (const a of list.slice(alertPage * ALERT_PAGE, (alertPage + 1) * ALERT_PAGE)) {
+    const tr = el("tr", a.alert_id === freshId ? "new" : "");
+    const what = el("td");
+    what.append(el("span", "kind", a.type), el("span", "msg", a.message));
+    tr.append(el("td", "when", clock(a.started_at)), what, el("td", "", a.room), el("td", "", a.device_id));
+    body.append(tr);
+  }
+  $("pager").hidden = list.length <= ALERT_PAGE;
+  $("pg-now").textContent = `${alertPage + 1} / ${pages}`;
+  $("pg-prev").disabled = alertPage === 0;
+  $("pg-next").disabled = alertPage >= pages - 1;
+}
+
+function onAlert(event) {
+  let a;
+  try { a = JSON.parse(event.data); } catch { return; }
+  if (alerts.has(a.alert_id)) return;
+  alerts.set(a.alert_id, a);
+  renderAlerts(a.alert_id);           // 다른 쪽을 보고 있으면 그 쪽에 그대로 두고 건수만 늘어남
+  const row = rows.get(a.device_id);
+  if (row) {
+    row.alarmUntil = Date.now() + ALARM_MARK_MS;
+    paintStatus(row);
+  }
+}
+
 /* ── 로그인 ────────────────────────────────────────────────── */
 async function onLogin(event) {
   event.preventDefault();             // 폼의 기본 동작(페이지 새로 열기)을 막음
@@ -436,6 +514,8 @@ async function onLogin(event) {
 async function start() {
   $("login-form").addEventListener("submit", onLogin);
   $("logout").addEventListener("click", () => logout());
+  $("pg-prev").addEventListener("click", () => { alertPage--; renderAlerts(); });
+  $("pg-next").addEventListener("click", () => { alertPage++; renderAlerts(); });
   loadSession();
   if (!session) {
     show("login");
