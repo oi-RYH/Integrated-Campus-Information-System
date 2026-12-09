@@ -18,7 +18,19 @@ CREATE TABLE IF NOT EXISTS readings (
     data        TEXT    NOT NULL,
     UNIQUE (device_id, seq)
 );
+
+-- 기기 1대 = 1줄, 덮어쓰기 (DESIGN-NOTE I-1 · II-1)
+CREATE TABLE IF NOT EXISTS devices (
+    device_id   TEXT PRIMARY KEY,
+    type        TEXT NOT NULL,
+    room        TEXT NOT NULL,
+    last_status TEXT,
+    last_seen   INTEGER,
+    status      TEXT NOT NULL
+);
 """
+
+DEVICE_COLS = ("device_id", "type", "room", "last_status", "last_seen", "status")
 
 
 def open_db():
@@ -43,7 +55,23 @@ def insert_reading(device_id, msg, received_at):
         "INSERT OR IGNORE INTO readings (device_id, seq, ts, received_at, data) VALUES (?, ?, ?, ?, ?)",
         (device_id, msg["seq"], msg["ts"], received_at, json.dumps(msg["data"], ensure_ascii=False)),
     )
-    conn.commit()
+    # commit은 부르는 쪽(ingest)이 메시지 하나 단위로 한 번에 함
 
     # 실제로 들어갔으면 1, UNIQUE에 막혔으면 0. 중복 개수 셀 수 있음
     return cur.rowcount == 1
+
+
+def load_devices():
+    """앱 시작 때 devices 표 전체를 dict 목록으로."""
+    rows = conn.execute(f"SELECT {', '.join(DEVICE_COLS)} FROM devices").fetchall()
+    return [dict(zip(DEVICE_COLS, r)) for r in rows]
+
+
+def save_device(d):
+    """기기 한 줄을 넣거나 덮어씀. commit은 부르는 쪽이 함."""
+    conn.execute(
+        "INSERT INTO devices (device_id, type, room, last_status, last_seen, status) VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(device_id) DO UPDATE SET type=excluded.type, room=excluded.room, "
+        "last_status=excluded.last_status, last_seen=excluded.last_seen, status=excluded.status",
+        tuple(d[c] for c in DEVICE_COLS),
+    )

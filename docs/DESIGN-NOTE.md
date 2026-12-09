@@ -38,20 +38,37 @@
 - 계산 순서 (계약 3절 그대로, 위에서부터):
     1. if last_status == offline
     offline
-    2. else if door 아님 && 지금 - max(last_seen, app 시작 시간) > 30s (vent는 90s)
+    2. else if door 아님 && 지금 - max(last_seen, app 시작 시간, online 복귀 시각) > 30s (vent는 90s)
     stale
     3. else 
     online (status를 아직 못 받았어도 데이터가 오면 online)
-- 계산 시점: status 수신, 데이터 수신, 1초 점검. 결과가 저장된 상태와 다를 때만 DB 갱신 + SSE status 전송
+- 계산 시점: status 수신, 데이터 수신, 0.5초 점검. 결과가 저장된 상태와 다를 때만 DB 갱신 + SSE status 전송
 - 이유:
     - 계약 표와 1:1 일치시키기 위함.
     - 데이터가 offline 뒤에 도착(QoS 1 재전송, clash 고장)해도 offline 풀리지 않음. 복귀는 status online으로만
-- stale 기준 시각 = max(last_seen, 앱 시작 시각):
+- stale 기준 시각 = max(last_seen, 앱 시작 시각, online 복귀 시각):
+    - 원칙: "online인데 조용한 시간"만 잼. 앱이 꺼져 있던 시간과 기기가 offline이던 시간은 빼고 계산
+    - online 복귀 시각 = last_status가 online이 아니다가(offline · 없음) online으로 바뀐 순간. 이미 online인데 retain status가 다시 온 경우(재구독)는 복귀로 보지 않음 → silent 중인 기기의 stale 판정이 늦어지지 않음
+    - 이유: 계약의 stale은 "online인데 30초 넘게 데이터 없음". 복귀 직후 기기는 online이 된 지 0초라 해당하지 않음. 복귀 시각을 빼면 drop 30초 뒤 복귀한 기기가 첫 데이터까지(co2 최대 10초, vent 최대 30초) stale로 표시됨 (실측: 복귀 후 7.8초간 stale)
+    - 복귀 시각은 메모리에만 둠 (재시작하면 앱 시작 시각이 그 역할을 대신함)
     - last_seen이 없으면(첫 기동, DB 비어 있음) 앱 시작 시각을 사용
     - 이유: 앱이 꺼져 있어 못 들은 시간을 기기 탓으로 돌리지 않기 위함. 재시작 · 첫 기동 직후 정상 기기가 한꺼번에 stale로 표시되는 것 방지 (3초 넘는 오표시 2건 이상이면 0점)
     - 대가: 앱 시작 직후 진짜로 stale 기기는 감지가 최대 30초(vent 90초) 늦음
 - 버린 대안: 데이터 수신이 오면 상태를 online으로. (계약 3절과 어긋나서 변경)
 - offline 중 도착한 데이터: 버리지 않음. 저장·경보 판정·last_seen 갱신은 하고 상태는 offline 유지
+- 구현 (devices.py):
+    - last_seen은 입력 검증(II-6)을 통과한 데이터로만 갱신. 중복(dup)도 기기가 살아 있다는 증거라 갱신
+    - 시간 점검 주기 0.5초 → stale은 기준 초과 후 0.5초 안에 표시
+    - 방: status 토픽의 방으로 덮어씀, 데이터 토픽의 방은 처음 본 기기일 때만 (II-5)
+    - 측정값 저장과 기기 갱신을 메시지 하나당 한 트랜잭션으로 묶음 (둘 중 하나만 남지 않음)
+    - devices 표는 재시작 때 메모리로 다시 불러옴 → 재시작 직후 상태 유지
+- 실측 (2026-12-09):
+    - drop: 고장 명령 → 브로커 LWT 0.16초, LWT 수신 → 상태 offline 1ms 미만. 복귀는 status online 수신 즉시 online (co2 30초 · vent 40초 drop, stale 거치지 않음)
+    - silent: 마지막 데이터 후 30.35초에 stale (vent 90.0초), 데이터 다시 오면 즉시 online. door는 silent 130초에도 online
+    - 앱 재시작: 12대 불러옴, 40초 동안 상태 변화 없음 (잘못된 stale 없음)
+    - 브로커 재시작: 2대가 1.14초 offline 후 복귀 (오표시 기준 3초 미만)
+    - clash: status가 1초 간격으로 offline · online을 번갈아 옴 → 마지막 status를 그대로 따름
+    - topic-typo: 방 이름 그대로(r405), 대문자 방의 유령 기기 없음, 데이터는 빠짐없이 저장
 
 ### 2. State on Memory
 

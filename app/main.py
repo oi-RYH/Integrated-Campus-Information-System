@@ -5,21 +5,25 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 import config
+import db
+import devices
 import ingest
 import mqtt_client
-import db
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log.info("prefix=%s broker=%s:%s user=%s", config.PREFIX, config.MQTT_HOST, config.MQTT_PORT, config.MQTT_USER)
     db.open_db()                       # ① 장부부터 펼치고
+    devices.load()                     #    기기 명부 + 앱 시작 시각 (stale 기준)
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
     task = asyncio.create_task(ingest.run(queue))
+    ticker = asyncio.create_task(devices.run_ticker())   # 0.5초마다 stale 점검
     client = mqtt_client.start(loop, queue)   # ② 그다음 무전기
     yield
     mqtt_client.stop(client)           # 닫을 때는 반대 순서
+    ticker.cancel()
     task.cancel()
     db.close_db()
 

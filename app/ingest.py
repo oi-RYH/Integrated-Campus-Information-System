@@ -2,6 +2,7 @@
 import logging
 
 import db
+import devices
 import validate
 
 log = logging.getLogger("ingest")
@@ -22,7 +23,14 @@ async def run(queue):
 
 # 쪽지 한 장 처리
 def handle(item):
+    if item["tail"] == "status":
+        # with db.conn: 블록 안의 DB 변경을 한 번에 commit (오류 나면 되돌림)
+        with db.conn:
+            devices.on_status(item)
+        return
+
     if item["tail"] != "data":
+        # ack는 11단계에서 처리. 지금은 기록만
         payload = item["payload"].decode("utf-8", errors="replace")
         log.info("[%s] %s/%s %s", item["tail"], item["type"], item["device_id"], payload[:80])
         return
@@ -33,7 +41,12 @@ def handle(item):
         log.warning("거부 %s/%s: %s (거부 누적 %d)", item["type"], item["device_id"], reason, stats["bad"])
         return
 
-    if db.insert_reading(item["device_id"], msg, item["received_at"]):
+    # 측정값 저장과 기기 상태 갱신을 한 트랜잭션으로 (둘 중 하나만 남는 일 없음)
+    with db.conn:
+        new = db.insert_reading(item["device_id"], msg, item["received_at"])
+        devices.on_data(item)  # 중복(dup)도 기기가 살아 있다는 증거라 last_seen 갱신
+
+    if new:
         stats["ok"] += 1
         if stats["ok"] % 100 == 0:
             log.info("저장 누적 %d · 중복 %d · 거부 %d", stats["ok"], stats["dup"], stats["bad"])
