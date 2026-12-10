@@ -507,6 +507,7 @@ function onStatus(event) {
   if (!row) { loadDevices(); return; }
   row.device.status = item.status;
   paintStatus(row);
+  scene.setStatus(item.device_id, item.status);       // 구성도 안의 센서도 같이 흐려지거나 돌아옴
   if (item.device_id === detail.id) drawDetail();
   if (item.status !== "online" && Object.hasOwn(STATUS_KO, item.status)) scene.badge("sim", `${item.device_id} ${STATUS_KO[item.status]}`);
 }
@@ -809,7 +810,7 @@ async function sendCommand(row) {
   row.noteUntil = 0;
   row.note = "명령 보내는 중";
   paintValue(row);
-  scene.send(["browser-app", "app-broker", "broker-sim"], "cmd");        // 명령이 가는 길
+  const car = scene.send(["browser-app", "app-broker", "broker-sim"], "cmd");        // 명령이 가는 길
   try {
     const res = await api(`/devices/${encodeURIComponent(row.device.device_id)}/commands`, {
       method: "POST",
@@ -820,14 +821,17 @@ async function sendCommand(row) {
       const body = await res.json();
       row.note = Object.hasOwn(RESULT_KO, body.result) ? RESULT_KO[body.result] : String(body.result);
       if (body.state) row.hint = body.state;
-      if (body.result === "acked") scene.send(["sim-broker", "broker-app", "app-browser"], "ack");   // ack가 돌아오는 길
+      if (body.result === "acked") scene.send(["sim-broker", "broker-app", "app-browser"], "ack", car);   // ack가 돌아오는 길 (그 자동차가 닿은 뒤에)
       if (body.result === "failed") scene.badge("sim", "응답 없음");
     } else {
       row.note = res.status === 403 ? "권한이 없습니다" : `명령 실패 (${res.status})`;
+      scene.drop(car); scene.badge("app", "명령 거절");      // sim까지 가지 못한 명령
     }
   } catch (e) {
+    scene.drop(car);
     if (e === STALE || !session) return;      // 로그아웃했거나 이미 로그인 화면으로 돌아감
     row.note = "명령을 보내지 못했습니다";
+    scene.badge("browser", "전송 실패");
   }
   // 표가 다시 만들어졌을 수 있으니 지금 화면에 있는 줄을 찾아 고침
   const now = rows.get(row.device.device_id) || row;

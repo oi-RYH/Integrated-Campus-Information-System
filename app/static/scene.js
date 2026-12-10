@@ -96,7 +96,7 @@ const label = (x, y, t, size = 15, weight = 800) =>
 /* ── 사물들 ─────────────────────────────────────────── */
 const SIM_W = 74;                              // 건물 바닥 한 변
 const simHeight = floors => Math.min(200, Math.max(96, floors * 30));
-function building(c, floors = 4) {
+function building(c, floors = 1) {
   const w = SIM_W, d = SIM_W, h = simHeight(floors), fh = h / floors;
   let s = box(c, w, d, h, "green", 0, 10);
   // 창문: 층마다 한 줄. 왼쪽 면(y = d/2)과 오른쪽 면(x = w/2)
@@ -156,7 +156,7 @@ function interior(c, rooms) {
     // 층 바닥선 (앞쪽 두 면을 따라)
     s += `<polyline points="${pts([P(c, -edge, edge, z), P(c, edge, edge, z), P(c, edge, -edge, z)])}" fill="none" stroke="${INK}" stroke-width=".8" stroke-opacity=".55"/>`;
     // 창가 자리: 왼쪽 면을 따라 먼저 채우고, 넘치면 오른쪽 면으로
-    const perFace = Math.ceil(devices.length / (devices.length > 8 ? 2 : 1)), slot = Math.min(11, (w - 8) / perFace), size = slot * 0.68;
+    const perFace = Math.ceil(devices.length / (devices.length > 8 ? 2 : 1)), slot = Math.min(11, (w - 8) / perFace), size = Math.min(slot * 0.68, (fh - 1) / 1.9);   // 한 층 높이 안에 들어오게
     const spots = devices.map((d, k) => {
       const onLeft = k < perFace, t = -edge + 4 + slot * ((onLeft ? k : k - perFace) + 0.5);
       return { d, k, x: onLeft ? t : edge - 6, y: onLeft ? edge - 6 : -t };
@@ -336,13 +336,14 @@ function createScene(svg) {
   const live = [];
   const walkers = () => live.filter(a => a.kind === "reading" || a.kind === "push").length;
   function actor(kind, hops, count = 0, floor = null) {
-    const cast = CAST[kind], g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    const cast = CAST[kind], g = document.createElementNS("http://www.w3.org/2000/svg", "g"), tagW = 20 + String(count).length * 9;
     g.setAttribute("class", "actor is-" + kind);
     g.innerHTML = paint(`<g class="flip"><svg width="${CELL}" height="${CELL}" viewBox="0 0 192 192"><image href="${cast.sheet}" width="${192 * cast.cols}" height="${192 * cast.rows}"/></svg></g>` +
-      (count ? `<g class="tag" transform="translate(${CELL / 2} ${f2(CELL * 0.14)})"><rect x="-19" y="-10" width="38" height="20" rx="10" fill="var(--dg-paper)" stroke="${INK}" stroke-width="1.6"/><text y="5" text-anchor="middle" font-size="14" font-weight="800" fill="${INK}">×${count}</text></g>` : ""));
+      (count ? `<g class="tag" transform="translate(${CELL / 2} ${f2(CELL * 0.14)})"><rect x="${-tagW / 2}" y="-10" width="${tagW}" height="20" rx="10" fill="var(--dg-paper)" stroke="${INK}" stroke-width="1.6"/><text y="5" text-anchor="middle" font-size="14" font-weight="800" fill="${INK}">×${count}</text></g>` : ""));
     g.style.opacity = 0;                // 첫 위치가 정해지기 전에는 보이지 않게 (안 그러면 한 장 동안 그림의 원점에 나타남)
     layer.appendChild(g);
-    live.push({ g, kind, cast, cell: g.querySelector("svg"), flip: g.querySelector(".flip"), hops: hops.map(h => (Array.isArray(h) ? h : paths[h])), floor, i: 0, d: 0, m: null, face: "se", born: performance.now() });
+    live.push({ g, kind, cast, cell: g.querySelector("svg"), flip: g.querySelector(".flip"), hops: hops.map(h => (Array.isArray(h) ? h : paths[h])), floor, i: 0, d: 0, m: null, face: "se", born: performance.now(), done: false, then: null });
+    return live[live.length - 1];
   }
   /* 건물이 열려 있으면 병정이 그 방의 층에서 나와 땅으로 내려온 뒤 길에 오름 */
   function fromFloor(floor) {
@@ -367,8 +368,8 @@ function createScene(svg) {
         a.i++; a.d = 0; a.m = null;
         if (a.i >= a.hops.length) {
           a.g.remove(); live.splice(k, 1);
-          // 자동차가 sim에 도착했으면 기다리던 깃발병이 출발
-          if (a.kind === "cmd" && !live.some(b => b.kind === "cmd")) afterCar.splice(0).forEach(go => go());
+          a.done = true;
+          if (a.then) a.then();            // 이 자동차를 기다리던 깃발병이 출발
         }
         continue;
       }
@@ -406,7 +407,6 @@ function createScene(svg) {
     g.innerHTML = paint(`<circle class="boom" cx="${x}" cy="${y}" r="26" fill="none" stroke="var(--packet-alert)" stroke-width="5"/><circle class="boom" cx="${x}" cy="${y}" r="14" fill="var(--packet-alert)" stroke="${INK}" stroke-width="2"/>`);
     layer.appendChild(g); setTimeout(() => g.remove(), 700);
   }
-  const afterCar = [];                 // 자동차가 도착한 뒤에 할 일 (ack 깃발병의 출발)
   const pending = new Map();           // 층(방)마다 아직 병정이 들고 가지 않은 측정값 수
   requestAnimationFrame(frame);
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -415,7 +415,7 @@ function createScene(svg) {
   /* ── 지도처럼 보기: 끌어서 이동, 휠 · 두 손가락으로 확대 ──────────────
      그림을 옮기는 대신 viewBox(보이는 범위)를 바꿈. view = 지금 보이는 범위, home() = 전체가 딱 들어오는 범위 */
   const ZOOM_IN = 12, ZOOM_OUT = 1.5;         // 처음 크기의 12배까지 확대, 1.5배 범위까지 축소
-  let view = null, tween = 0, H0 = null, simTall = simHeight(4), simRooms = 0, simShape = "";
+  let view = null, tween = 0, H0 = null, simTall = simHeight(1), simRooms = 0, simShape = "";
   const simObj = svg.querySelector("#obj-sim"), brokerObj = svg.querySelector("#obj-broker"), appObj = svg.querySelector("#obj-app"), sensors = new Map();
   const fillInside = (obj, html, names) => {
     const inside = obj.querySelector(".inside");
@@ -424,13 +424,21 @@ function createScene(svg) {
   };
   fillInside(appObj, insideApp(N.app.c), key => DESKS.find(d => d[0] === key)[2]);
   fillInside(brokerObj, insideBroker(N.broker.c), () => "분류");
+  /* 고리가 한 번 퍼짐. 퍼지는 중이면 처음부터 다시 (배치를 다시 계산시키지 않으려고 움직임 자체를 되감음) */
+  function again(g) {
+    const ring = g.querySelector(".ring"), run = ring && ring.getAnimations()[0];
+    if (run) { run.currentTime = 0; run.play(); } else g.classList.add("ping");
+  }
+  svg.addEventListener("animationend", event => {
+    if (event.animationName === "ping") { const g = event.target.closest(".ping"); if (g) g.classList.remove("ping", "alarm"); }
+  });
   let turn = 0;                        // 다음 편지를 맡을 직원
   /* 자리 하나에 불을 켬 (고리가 퍼지고, 우편함이면 편지가 들어감) */
   function light(obj, key, delay = 0, alarm = false) {
     const g = obj.querySelector(`.spot[data-key="${key}"]`);
     if (!g || paused || !obj.classList.contains("is-open")) return;
     setTimeout(() => {
-      g.classList.remove("ping", "alarm"); void g.getBoundingClientRect(); g.classList.add("ping"); if (alarm) g.classList.add("alarm");
+      g.classList.toggle("alarm", alarm); again(g);
       // 책상 직원이면 도장을 들었다 찍음 (두 번)
       const cell = g.querySelector(".desk");
       if (!cell) return;
@@ -503,21 +511,26 @@ function createScene(svg) {
     show({ x: cx - H.w * k / 2, y: cy - H.h * k / 2, w: H.w * k, h: H.h * k });
   }).observe(svg);
   svg.addEventListener("wheel", event => {
-    event.preventDefault();                    // 칸 위에서는 휠이 확대 (지도 방식)
+    // 칸 위에서는 휠이 확대 (지도 방식). 페이지가 세로로 넘기는 배치일 때는 휠을 페이지에 양보하고, Ctrl · ⌘ · 두 손가락 벌리기만 확대
+    const pageScrolls = document.documentElement.scrollHeight > innerHeight + 1;
+    if (pageScrolls && !event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
     cancelAnimationFrame(tween);
     zoomAt(Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)), event.clientX, event.clientY);
   }, { passive: false });
   const fingers = new Map();
-  let moved = 0;
+  let moved = 0, pinched = false;
   svg.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;            // 왼쪽 단추 · 손가락만 (오른쪽 누르기는 메뉴에 맡김)
     svg.setPointerCapture(event.pointerId);
     fingers.set(event.pointerId, [event.clientX, event.clientY]);
-    moved = 0;
+    if (fingers.size === 1) { moved = 0; pinched = false; } else pinched = true;      // 두 손가락이 닿았던 동작은 누르기로 치지 않음
     cancelAnimationFrame(tween);
   });
   svg.addEventListener("pointermove", event => {
     const was = fingers.get(event.pointerId);
     if (!was) return;
+    if (event.pointerType === "mouse" && event.buttons === 0) return void lift(event);       // 뗀 것을 놓쳤으면(메뉴가 가로챔) 여기서 끝냄
     const now = [event.clientX, event.clientY], r = svg.getBoundingClientRect();
     if (fingers.size === 1) {
       moved += Math.abs(now[0] - was[0]) + Math.abs(now[1] - was[1]);
@@ -531,10 +544,9 @@ function createScene(svg) {
     fingers.set(event.pointerId, now);
   });
   const lift = event => {
-    fingers.delete(event.pointerId);
-    if (fingers.size) return;
+    if (!fingers.delete(event.pointerId) || fingers.size) return;      // 따라가던 손가락이 아니면(오른쪽 단추 등) 아무 일도 없음
     svg.classList.remove("is-dragging");
-    if (event.type !== "pointerup" || moved > 4) return;
+    if (event.type !== "pointerup" || moved > 4 || pinched) return;
     // 끌지 않고 눌렀다 뗀 것 = 누르기. 센서면 그 기기의 상세 화면으로, sim 건물이면 안이 보이게 다가감 (열려 있으면 처음으로)
     const hit = document.elementFromPoint(event.clientX, event.clientY);
     const sensor = hit && hit.closest(".sensor"), node = hit && hit.closest("[data-node]");
@@ -549,11 +561,12 @@ function createScene(svg) {
   };
   svg.addEventListener("pointerup", lift);
   svg.addEventListener("pointercancel", lift);
+  svg.addEventListener("lostpointercapture", lift);
   svg.addEventListener("keydown", event => {
     const stepX = view.w * 0.12, stepY = view.h * 0.12;
     const to = { ArrowLeft: { ...view, x: view.x - stepX }, ArrowRight: { ...view, x: view.x + stepX }, ArrowUp: { ...view, y: view.y - stepY }, ArrowDown: { ...view, y: view.y + stepY },
                  "+": scaled(1.4), "=": scaled(1.4), "-": scaled(1 / 1.4), "0": home() }[event.key];
-    if (!to) return;
+    if (!to || event.ctrlKey || event.metaKey || event.altKey) return;      // 브라우저 단축키(⌘+ · Alt+← 등)는 건드리지 않음
     event.preventDefault();
     glide(to);
   });
@@ -597,19 +610,17 @@ function createScene(svg) {
       const level = Math.min(1, Math.max(0, ratio));
       g.style.setProperty("--level", level.toFixed(3));
       g.style.setProperty("--tilt", (18 + Math.min(1, Math.max(0, (ratio - 0.5) / 0.5)) * 68).toFixed(1) + "deg");    // 평소엔 살짝 기울고, 기준에 닿으면 눕음
-      g.classList.toggle("is-over", ratio >= 1);
     }
   }
   /* 측정값이 온 센서가 한 번 깜빡임 */
   function ping(id) {
     const g = sensors.get(id);
     if (!g || paused || !simObj.classList.contains("is-open")) return;
-    g.classList.remove("ping"); void g.getBoundingClientRect(); g.classList.add("ping");
+    again(g);
   }
 
   return {
     setDevices, setStatus, setValue, ping,
-    get zoom() { return home().w / view.w; },
     /* 측정값 한 건이 옴: 그 방에 쌓아 두었다가 10건이 되면 병정 한 명이 들고 출발. 화면에 병정이 꽉 찼으면 다음 병정이 더 많이 들고 감 */
     reading(id) {
       if (paused || document.hidden) return;
@@ -619,10 +630,14 @@ function createScene(svg) {
       actor("reading", [fromFloor(floor), "broker-app", "app-db"].flatMap((h, i) => (i ? [h] : [h, "sim-broker"])), n, floor);
     },
     /* 한 건씩 보내는 것: cmd(전령 자동차) · ack(깃발병)는 hops를 따라 달리고, alert(로켓)는 app에서 브라우저로 날아감 */
-    send(hops, kind) {
-      if (paused || document.hidden) return;
-      // 실제 ack는 자동차 그림보다 먼저 돌아오지만, 그림에서는 명령 자동차가 sim에 닿은 뒤에 깃발병이 출발해야 순서가 맞음
-      if (kind === "ack" && live.some(a => a.kind === "cmd")) return void afterCar.push(() => actor(kind, hops));
+    send(hops, kind, after = null) {
+      if (paused || document.hidden) return null;
+      // 실제 ack는 자동차 그림보다 먼저 돌아오지만, 그림에서는 그 명령의 자동차(after)가 sim에 닿은 뒤에 깃발병이 출발해야 순서가 맞음
+      // 자동차가 출발한 적이 없거나(멈춤 중에 누름) 도중에 지워졌으면 깃발병도 내보내지 않음
+      if (kind === "ack") {
+        if (!after || (!after.done && !live.includes(after))) return null;
+        if (!after.done) return void (after.then = () => actor(kind, hops));
+      }
       if (kind !== "alert") return actor(kind, hops);
       light(appObj, "judge", 0, true);        // 경보 판정 자리가 울림
       const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
@@ -632,13 +647,20 @@ function createScene(svg) {
       const [ax, ay] = N.app.c, [bx, by] = N.browser.c;
       live.push({ g, kind, cell: g.querySelector("svg"), from: [ax, ay - 75], to: [bx - 10, by - 30], born: performance.now(), puff: 0 });
     },
+    /* 가던 것을 길에서 거둠 (명령이 거절됐거나 보내지 못했을 때의 자동차) */
+    drop(a) {
+      const k = live.indexOf(a);
+      if (k >= 0) { a.g.remove(); live.splice(k, 1); }
+    },
     /* 블록 위에 잠깐 뜨는 표시 (경보 등) */
     badge(node, text, ms = 4000) {
       if (document.hidden) return;
       // 같은 블록에 표시가 여럿이면 위로 쌓음 (겹쳐서 가려지지 않게)
-      const stack = badges.querySelectorAll(`[data-node="${node}"]`).length;
+      const mine = [...badges.children].filter(b => b.dataset.on === node);
+      let stack = [0, 1, 2].find(k => !mine.some(b => +b.dataset.slot === k));
+      if (stack === undefined) { stack = +mine[0].dataset.slot; mine[0].remove(); }       // 세 칸이 다 찼으면 가장 오래된 표시를 바꿈
       const [x, y0] = N[node].c, y = y0 - stack * 40, g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-      g.setAttribute("data-node", node);
+      g.dataset.on = node; g.dataset.slot = stack;
       const w = textW(text) * 1.5 + 28;
       g.innerHTML = paint(`<rect x="${x - w / 2}" y="${y - 150}" width="${w}" height="34" rx="17" fill="var(--packet-alert)" stroke="${INK}" stroke-width="2"/>
         <text x="${x}" y="${y - 126.5}" text-anchor="middle" font-size="19" font-weight="800" fill="${INK}"></text>`);
@@ -646,7 +668,7 @@ function createScene(svg) {
       badges.appendChild(g); setTimeout(() => g.remove(), ms);
     },
     /* 움직임 멈춤 · 재생 (움직임 줄이기 설정이면 처음부터 멈춤) */
-    setPaused(v) { paused = v; if (v) { live.forEach(p => p.g.remove()); live.length = 0; pending.clear(); afterCar.length = 0; } },
+    setPaused(v) { paused = v; if (v) { live.forEach(p => p.g.remove()); live.length = 0; pending.clear(); } },
     get paused() { return paused; },
   };
 }
