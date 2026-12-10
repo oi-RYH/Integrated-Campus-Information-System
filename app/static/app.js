@@ -58,10 +58,19 @@ async function api(path, options = {}) {
 }
 
 /* ── 화면 전환 ─────────────────────────────────────────────── */
+/* 상세 창(dialog)을 열고 닫음. showModal()이 뒤 화면을 누를 수 없게 하고 초점을 창 안에 가둠 */
+function openDetail(on) {
+  const box = $("view-detail");
+  if (on === box.open) return;
+  if (on) box.showModal(); else box.close();
+  // 떠 있던 알림 카드는 지금 보이는 자리로 옮김 (창 뒤에 깔리거나 창과 함께 사라지지 않게)
+  $(on ? "toasts" : "toasts-dash").append(...$(on ? "toasts-dash" : "toasts").children);
+}
+
 function show(view) {
   $("view-login").hidden = view !== "login";
   $("view-dash").hidden = view !== "dash";
-  $("view-detail").hidden = true;       // 상세 화면은 showView()가 주소를 보고 켬
+  openDetail(false);                    // 상세 창은 showView()가 주소를 보고 엶
   $("who").hidden = view !== "dash";
 }
 
@@ -70,8 +79,9 @@ function enterDashboard(list) {
   show("dash");
   startScene();
   if (list) renderDevices(list);
-  else loadDevices();
+  else { waitRooms(); loadDevices(); }
   loadPrefix();
+  renderAlerts();                       // 받아 오는 동안은 자리 표시
   loadAlerts();
   openStream();
   clearInterval(tick);
@@ -81,6 +91,8 @@ function enterDashboard(list) {
 function logout(message = "") {
   closeStream();
   alerts.clear();
+  alertsState = "wait";
+  $("toasts").replaceChildren(); $("toasts-dash").replaceChildren();
   alertPage = 0;
   // 표를 비움: 다음에 다른 계정(역할)으로 들어오면 단추 유무가 달라지므로 처음부터 다시 만듦
   rows.clear();
@@ -89,6 +101,7 @@ function logout(message = "") {
   detail.id = null;
   document.title = TITLE;
   shape = "";
+  note("");
   $("rooms").replaceChildren();
   clearInterval(tick);
   saveSession(null);
@@ -147,6 +160,47 @@ function el(tag, className, text) {
   return node;
 }
 const SVG = "http://www.w3.org/2000/svg";
+
+/* ── 기다릴 때 · 비었을 때 · 값이 바뀔 때의 작은 꾸밈 ─────────────────
+   자리 표시(회색 줄): 받아 오는 동안 빈 칸 대신 보여 줌. 개수는 뜻이 없는 자리 표시일 뿐 (방 · 기기 수는 목록이 와야 앎)
+   빈 상태: 받아 왔는데 보여 줄 것이 없을 때. 작은 그림 + 한 줄 + 설명
+   숫자 굴림: 값이 바뀐 자릿수만 굴러 넘어감 (올랐으면 아래에서 위로, 내렸으면 위에서 아래로) */
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+// 그림은 48×48 칸에 그린 선. 이 파일에 적어 둔 글자만 들어감 (서버가 준 글자 없음)
+const ICON = {
+  bell: `<path style="fill:var(--color-ok)" d="M24 8c-7 0-11 5-11 12v8l-4 6h30l-4-6v-8c0-7-4-12-11-12z"/><path d="M20 38a4 4 0 0 0 8 0"/><path d="M19.5 22.5l3.2 3.2 6-6.4"/>`,
+  sensor: `<rect style="fill:var(--packet-push)" x="11" y="23" width="26" height="16" rx="4"/><path d="M24 23V13"/><circle style="fill:var(--color-paper)" cx="24" cy="10.5" r="2.5"/><path style="stroke:var(--color-muted)" stroke-dasharray="1 4" d="M15.5 14a9.5 9.5 0 0 1 3-7M32.5 14a9.5 9.5 0 0 0-3-7"/><path d="M17 31h4M27 31h4"/>`,
+  chart: `<path d="M10 8v30h30"/><path style="stroke:var(--color-muted)" stroke-dasharray="2 5" d="M15 28h22"/><circle style="fill:var(--color-accent)" cx="15" cy="28" r="2.5"/>`,
+};
+function emptyBox(icon, title, hint) {
+  const box = el("div", "empty"), pic = el("span", "empty-pic");
+  pic.setAttribute("aria-hidden", "true");
+  pic.innerHTML = `<svg viewBox="0 0 48 48" width="48" height="48">${ICON[icon]}</svg>`;
+  box.append(pic, el("b", "", title), el("span", "", hint));
+  return box;
+}
+function skeleton(parent, rows, head) {
+  if (head) parent.append(el("i", "skel skel-hd"));
+  for (let k = 0; k < rows; k++) parent.append(el("i", "skel skel-row"));
+}
+function roll(box, text) {
+  const old = box.dataset.t;
+  if (old === text) return;
+  box.dataset.t = text;
+  const a = parseFloat(old), b = parseFloat(text);
+  // 처음 값 · 숫자가 아닌 값 · 안 보이는 탭 · 움직임 줄이기 설정이면 그냥 바꿈
+  if (old === undefined || calm.matches || document.hidden || !Number.isFinite(a) || !Number.isFinite(b)) { box.textContent = text; return; }
+  const digit = c => c >= "0" && c <= "9", chars = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i], o = old[old.length - text.length + i], ch = el("span", "ch", c);     // 오른쪽 끝(낮은 자리)부터 맞춰 비교
+    if (c !== o && digit(c)) { ch.className = b > a ? "ch roll-up" : "ch roll-down"; if (digit(o)) ch.dataset.o = o; }
+    chars.push(ch);
+  }
+  box.replaceChildren(...chars);
+  box.classList.add("rolling");         // 굴리는 동안에만 위아래로 넘친 숫자를 자름
+  clearTimeout(box.rolling);
+  box.rolling = setTimeout(() => { box.classList.remove("rolling"); if (box.dataset.t === text) box.textContent = text; }, 340);     // 다 굴렀으면 보통 글자로 되돌림
+}
 const detailHref = id => `#/devices/${encodeURIComponent(id)}`;
 
 function ago(ms) {
@@ -182,19 +236,49 @@ async function loadPrefix() {
   }
 }
 
+let retried = false;                  // "다시 시도"를 눌러서 받아 오는 중인지
+/* 기기 목록을 기다리는 동안: 방 상자 모양의 자리 표시 */
+function waitRooms() {
+  if (rows.size) return;
+  note("");                             // 앞서 남은 안내문(불러오기 실패)을 지움
+  const box = $("rooms");
+  box.replaceChildren();
+  box.setAttribute("aria-busy", "true");
+  for (let i = 0; i < 3; i++) {
+    const card = el("div", "room-box skel-box");
+    card.setAttribute("aria-hidden", "true");
+    skeleton(card, 4, true);
+    box.append(card);
+  }
+}
+
 async function loadDevices() {
   try {
     const res = await api("/devices");
     if (!res.ok) throw new Error(String(res.status));
     renderDevices(await res.json());
   } catch (e) {
-    if (e !== STALE && session) note("기기 목록을 불러오지 못했습니다.", true);   // 401이면 api()가 이미 로그인 화면으로 보냄
+    if (e === STALE || !session) return;      // 401이면 api()가 이미 로그인 화면으로 보냄
+    $("rooms").removeAttribute("aria-busy");
+    if (rows.size) return note("기기 목록을 불러오지 못했습니다.", true);      // 이미 보이는 표는 그대로 둠
+    if ($("rooms").querySelector(".failed")) return;      // 이미 떠 있으면 그대로 둠 (누르려는 단추가 바뀌지 않게)
+    const box = emptyBox("sensor", "기기 목록을 불러오지 못했습니다", "잠시 뒤 다시 시도해 주세요"), again = el("button", "btn btn-quiet", "다시 시도");
+    box.classList.add("failed");
+    box.setAttribute("role", "status");
+    again.type = "button";
+    again.addEventListener("click", () => { retried = true; waitRooms(); loadDevices(); });
+    box.append(again);
+    $("rooms").replaceChildren(box);
+    if (retried) again.focus();         // 다시 시도를 눌렀다가 또 실패했으면 초점을 새 단추에 돌려줌
+    retried = false;
   }
 }
 
 function renderDevices(list) {
   if (!session) return;                 // 로그아웃한 뒤에 도착한 목록
-  note(list.length ? "" : "아직 들어온 기기가 없습니다. 센서가 메시지를 보내면 여기에 나타납니다.");
+  note("");
+  retried = false;
+  $("rooms").removeAttribute("aria-busy");
   // 방 이름순, 방 안에서는 기기 이름순
   list.sort((a, b) => a.room.localeCompare(b.room) || a.device_id.localeCompare(b.device_id));
   const next = list.map(d => `${d.room}/${d.device_id}/${d.type}`).join("|");
@@ -202,6 +286,11 @@ function renderDevices(list) {
   if (next !== shape) {
     buildRooms(list);
     shape = next;                       // 다 만든 뒤에 기록: 만들다 실패하면 다음에 다시 만듦
+  }
+  if (!list.length) {
+    const box = emptyBox("sensor", "아직 들어온 기기가 없습니다", "센서가 메시지를 보내면 여기에 나타납니다");
+    box.setAttribute("role", "status");
+    $("rooms").replaceChildren(box);
   }
   for (const row of rows.values()) paintValue(row);      // 건물을 새로 지었으면 센서 그림에 값을 다시 입힘
   for (const d of list) {
@@ -350,7 +439,10 @@ function paintValue(row) {
   const last = row.points[row.points.length - 1];
   // hint: 명령 응답이 알려 준 상태. 다음 측정값이 올 때까지만 대신 보여 줌
   const shown = row.hint || (last && last.v);
-  row.value.textContent = shown == null || shown === false ? "–" : kind.states ? shown : shown.toFixed(kind.dp);
+  const text = shown == null || shown === false ? "–" : kind.states ? shown : shown.toFixed(kind.dp);
+  // 숫자 값은 바뀐 자릿수가 굴러 넘어감. imu는 1초에 여러 번 바뀌어서 뺌
+  if (kind.states || row.device.type === "imu") row.value.textContent = text;
+  else roll(row.value, text);
   row.unit.textContent = last && kind.unit ? kind.unit : "";
   row.sub.textContent = row.note || (last && kind.sub ? kind.sub(last.data) : "");
   if (row.line) row.line.setAttribute("points", sparkPoints(row.points, kind));
@@ -537,8 +629,7 @@ function showView() {
   const id = route();
   const row = id ? rows.get(id) : null;
   const leaving = !row && detail.id ? rows.get(detail.id) : null;
-  $("view-dash").hidden = !!row;
-  $("view-detail").hidden = !row;
+  openDetail(!!row);                    // 대시보드는 뒤에 그대로 있고 상세는 그 위의 창으로 뜸
   document.title = row ? `${id} 추이, ${TITLE}` : TITLE;
   if (!row) {
     detail.id = null;
@@ -552,7 +643,7 @@ function showView() {
   detail.range = row.device.type === "imu" ? 0 : 1;
   buildDetail();
   loadDetail();
-  window.scrollTo(0, 0);
+  $("view-detail").scrollTop = 0;
   $("d-title").focus({ preventScroll: true });
 }
 
@@ -673,7 +764,10 @@ function drawDetail() {
   const last = points[points.length - 1];
 
   // 머리: 지금 값 · 상태 · 수신
-  $("d-val").textContent = last ? text(value(last)) : "–";
+  const big = $("d-val"), bigText = last ? text(value(last)) : "–", bigKey = `${d.device_id}/${detail.field}`;
+  // 같은 기기 · 같은 값을 보는 동안에만 굴림 (다른 기기로 넘어갈 때는 그냥 바꿈)
+  if (big.dataset.k !== bigKey || step || d.type === "imu") { big.dataset.k = bigKey; big.dataset.t = bigText; big.textContent = bigText; }
+  else roll(big, bigText);
   $("d-unit").textContent = last && f.unit ? f.unit : "";
   const known = Object.hasOwn(STATUS_KO, d.status);
   $("d-st").className = known ? `st st-${d.status}` : "st";
@@ -730,8 +824,16 @@ function drawDetail() {
     const mark = hit || last;
     g += `<circle class="dot" cx="${n1(x(mark))}" cy="${n1(y(value(mark)))}" r="4.5"/>`;
   } else {
-    const message = detail.loading ? "불러오는 중" : detail.failed ? "값을 불러오지 못했습니다" : "이 기간에 받은 값이 없습니다";
-    g += `<text x="${(W + m.l - m.r) / 2}" y="${H / 2}" text-anchor="middle">${message}</text>`;
+    const cx = (W + m.l - m.r) / 2, cy = H / 2;
+    if (detail.loading) {
+      // 받아 오는 동안: 선이 그려질 자리에 흐린 물결 (자리 표시)
+      let wavy = "";
+      for (let k = 0; k <= 24; k++) wavy += `${k ? "L" : "M"}${n1(m.l + 16 + (W - m.l - m.r - 32) * k / 24)} ${n1(cy + Math.sin(k / 2.2) * (H - m.t - m.b) * 0.16)}`;
+      g += `<path class="skel-line" d="${wavy}"/><text x="${cx}" y="${H - m.b - 10}" text-anchor="middle">불러오는 중</text>`;
+    } else {
+      const [title, hint] = detail.failed ? ["값을 불러오지 못했습니다", "잠시 뒤 다시 열어 보세요"] : ["이 기간에 받은 값이 없습니다", "다른 기간을 골라 보세요"];
+      g += `<g class="empty-pic" transform="translate(${n1(cx - 24)} ${n1(cy - 56)})">${ICON.chart}</g><text class="empty-t" x="${cx}" y="${cy + 14}" text-anchor="middle">${title}</text><text x="${cx}" y="${cy + 34}" text-anchor="middle">${hint}</text>`;
+    }
   }
   svg.innerHTML = g;                   // 숫자와 이 파일에 적어 둔 글자만 들어감 (서버가 준 글자는 없음)
   detail.geom = { left: m.l, width: W - m.l - m.r };
@@ -848,6 +950,7 @@ async function sendCommand(row) {
 const ALERT_PAGE = 5;                 // 한 쪽에 보이는 건수
 const ALARM_MARK_MS = 30 * 1000;      // 경보가 난 기기 줄을 물들여 두는 시간
 const alerts = new Map();             // alert_id → 경보
+let alertsState = "wait";             // wait: 받아 오는 중 · ok: 받음 · failed: 못 받음
 let alertPage = 0;
 
 const two = n => String(n).padStart(2, "0");
@@ -860,24 +963,35 @@ function clock(ms) {
 async function loadAlerts() {
   try {
     const res = await api("/alerts");
-    if (!res.ok) return;
+    if (!res.ok) throw new Error(String(res.status));
     for (const a of (await res.json()).items) alerts.set(a.alert_id, a);
-    renderAlerts();
-  } catch {
-    /* 401이면 api()가 이미 로그인 화면으로 보냄 */
+    alertsState = "ok";
+  } catch (e) {
+    if (e === STALE || !session) return;      // 401이면 api()가 이미 로그인 화면으로 보냄
+    alertsState = "failed";
   }
+  renderAlerts();
 }
 
 function renderAlerts(freshId) {
   const list = [...alerts.values()].sort((a, b) => b.created_at - a.created_at);
   const pages = Math.max(1, Math.ceil(list.length / ALERT_PAGE));
   alertPage = Math.min(Math.max(alertPage, 0), pages - 1);
-  $("alert-count").textContent = `${list.length}건`;
+  $("alert-count").textContent = !list.length && alertsState !== "ok" ? "" : `${list.length}건`;
   const body = $("alerts");
   body.replaceChildren();
   if (!list.length) {
-    const cell = el("td", "none", "아직 경보가 없습니다.");
+    const cell = el("td", "none");
     cell.colSpan = 4;
+    if (alertsState === "wait") { cell.setAttribute("aria-hidden", "true"); skeleton(cell, 3); }
+    else if (alertsState === "failed") {
+      const box = emptyBox("bell", "경보를 불러오지 못했습니다", "지난 경보가 보이지 않을 수 있습니다"), again = el("button", "btn btn-quiet", "다시 시도");
+      again.type = "button";
+      again.addEventListener("click", () => { alertsState = "wait"; renderAlerts(); loadAlerts(); });
+      box.append(again);
+      cell.append(box);
+    }
+    else cell.append(emptyBox("bell", "아직 경보가 없습니다", "기준을 넘는 값이 들어오면 여기에 쌓입니다"));
     const tr = el("tr");
     tr.append(cell);
     body.append(tr);
@@ -899,6 +1013,35 @@ function renderAlerts(freshId) {
   $("pg-next").disabled = alertPage >= pages - 1;
 }
 
+/* 알림 카드: 잠시 떴다 사라지고, 누르면 그 기기의 상세로 감
+   세 장까지 카드 더미처럼 겹쳐 쌓임 (새 카드가 맨 앞, 앞의 카드는 뒤로 밀려 윗변만 보임)
+   대시보드에서는 구성도 칸의 왼쪽 아래, 상세 창이 열려 있으면 화면 오른쪽 아래 */
+const TOAST_MS = 7000;
+function toast(a) {
+  const inDetail = $("view-detail").open, box = $(inDetail ? "toasts" : "toasts-dash"), card = el("div", "toast"), go = el("a", "toast-go"), close = el("button", "toast-x", "닫기");
+  go.href = detailHref(a.device_id);
+  go.append(el("b", "", a.type), el("span", "", a.message), el("small", "", `${a.room} ${a.device_id}`));      // 서버에서 온 글자라 textContent로
+  close.type = "button";
+  close.setAttribute("aria-label", `${a.device_id} 경보 알림 닫기`);
+  let timer = 0, hover = false, focus = false;
+  const leave = () => { clearTimeout(timer); card.classList.add("out"); setTimeout(() => card.remove(), calm.matches ? 0 : 200); };
+  const wait = ms => { clearTimeout(timer); timer = setTimeout(leave, ms); };
+  // 마우스를 올렸거나 초점이 있으면 사라지지 않고 기다림. 둘 다 떠났을 때 다시 셈
+  const hold = () => { if (hover || focus) clearTimeout(timer); else wait(3000); };
+  close.addEventListener("click", leave);
+  go.addEventListener("click", leave);
+  card.addEventListener("mouseenter", () => { hover = true; hold(); });
+  card.addEventListener("mouseleave", () => { hover = false; hold(); });
+  card.addEventListener("focusin", () => { focus = true; hold(); });
+  card.addEventListener("focusout", () => { focus = false; hold(); });
+  card.bury = () => { hover = focus = false; wait(3000); };       // 새 카드에 깔리면 더는 기다리지 않음
+  card.append(go, close);
+  for (const old of box.children) if (old.bury) old.bury();
+  while (box.children.length >= 3) box.firstChild.remove();
+  box.append(card);
+  wait(TOAST_MS);
+}
+
 function onAlert(event) {
   let a;
   try { a = JSON.parse(event.data); } catch { return; }
@@ -907,6 +1050,7 @@ function onAlert(event) {
   renderAlerts(a.alert_id);           // 쪽 번호는 그대로 둠 (1쪽으로 끌려가지 않음). 줄은 한 칸씩 밀림
   scene.send([], "alert");               // 경보는 app이 판정하므로 app에서 화면으로 날아감
   scene.badge("app", `경보 ${a.type}`);
+  toast(a);                              // 카드로도 알림 (상세 창이 열려 있으면 경보 표가 창 뒤에 가려져 있음)
   const row = rows.get(a.device_id);
   if (row) {
     row.alarmUntil = Date.now() + ALARM_MARK_MS;
@@ -953,6 +1097,14 @@ async function start() {
   $("chart").addEventListener("pointermove", onChartMove);
   $("chart").addEventListener("pointerleave", () => { detail.hover = null; drawDetail(); });
   window.addEventListener("hashchange", showView);
+  // 상세 창 닫기: Esc · 창 바깥(어두운 곳) 누르기 → 주소를 대시보드로 돌리면 showView()가 닫음
+  $("view-detail").addEventListener("cancel", event => { event.preventDefault(); location.hash = "#/"; });
+  // 바깥인지는 위치로 판단 (창 안의 여백을 눌러도 대상이 dialog로 나오므로). 누르기 시작한 곳도 바깥이어야 함 (글자를 끌다 바깥에서 놓은 것은 제외)
+  const outside = event => { const r = $("view-detail").getBoundingClientRect(); return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom; };
+  let downOutside = false;
+  $("view-detail").addEventListener("pointerdown", event => { downOutside = outside(event); });
+  $("view-detail").addEventListener("click", event => { if (downOutside && outside(event)) location.hash = "#/"; downOutside = false; });
+  $("d-close").addEventListener("click", () => { location.hash = "#/"; });
   window.addEventListener("resize", drawDetail);
   $("pg-prev").addEventListener("click", () => { alertPage--; renderAlerts(); });
   $("pg-next").addEventListener("click", () => { alertPage++; renderAlerts(); });

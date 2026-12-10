@@ -55,6 +55,8 @@
       </div>
       <div class="stage">
         <svg id="scene" class="diagram" tabindex="0" role="img" aria-label="시스템 구성도: 건물의 센서(sim)에서 mosquitto, app을 거쳐 DB와 브라우저로 이어지는 길. 끌어서 이동, 휠로 확대. 키보드는 방향키와 + − 0"></svg>
+        <!-- 대시보드에서 새 경보 카드가 겹쳐 쌓이는 자리 (구성도 칸의 왼쪽 아래) -->
+        <div class="toasts toasts-dash" id="toasts-dash" role="region" aria-label="새 경보" aria-live="polite"></div>
       </div>
     </section>
     <section class="alerts" aria-labelledby="alerts-h">
@@ -74,9 +76,9 @@
     <section class="rooms" id="rooms" aria-label="방별 현황"></section>
   </div>
 
-  <!-- 화면 3: 기기 상세 (주소가 #/devices/<기기>일 때) -->
-  <div id="view-detail" hidden>
-    <a class="btn btn-quiet back" href="#/">대시보드로 돌아가기</a>
+  <!-- 화면 3: 기기 상세 (주소가 #/devices/<기기>일 때 대시보드 위에 뜨는 창) -->
+  <dialog id="view-detail" class="detail" aria-labelledby="d-title">
+    <button class="btn btn-quiet back" type="button" id="d-close">닫기</button>
     <div class="d-top">
       <div class="d-name"><h2 id="d-title" tabindex="-1"></h2><p class="d-meta" id="d-meta"></p></div>
       <p class="d-now"><b id="d-val"></b><span id="d-unit"></span></p>
@@ -101,7 +103,9 @@
         </table>
       </section>
     </div>
-  </div>
+    <!-- 상세 창이 열려 있을 때 새 경보 카드가 쌓이는 자리 (창 안에 있어야 창 위에 보임) -->
+    <div class="toasts" id="toasts" role="region" aria-label="새 경보" aria-live="polite"></div>
+  </dialog>
 </main>
 <script src="/scene.js"></script>
 <script src="/app.js"></script>
