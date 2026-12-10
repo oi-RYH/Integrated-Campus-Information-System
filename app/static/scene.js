@@ -409,8 +409,9 @@ function createScene(svg) {
   }
   const pending = new Map();           // 층(방)마다 아직 병정이 들고 가지 않은 측정값 수
   requestAnimationFrame(frame);
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let paused = still;
+  const still = matchMedia("(prefers-reduced-motion: reduce)");     // 쓰는 도중에 바뀔 수 있어 그때그때 읽음
+  let paused = still.matches;
+  let away = false;                     // 처음 보기(전체)에서 벗어나 있는가
 
   /* ── 지도처럼 보기: 끌어서 이동, 휠 · 두 손가락으로 확대 ──────────────
      그림을 옮기는 대신 viewBox(보이는 범위)를 바꿈. view = 지금 보이는 범위, home() = 전체가 딱 들어오는 범위 */
@@ -471,6 +472,9 @@ function createScene(svg) {
     view = { x: cx - w / 2, y: cy - h / 2, w, h };
     svg.setAttribute("viewBox", `${f2(view.x)} ${f2(view.y)} ${f2(view.w)} ${f2(view.h)}`);
     peek();
+    // 전체 보기에서 벗어났는지가 바뀌면 바깥에 알림 (돌아가는 단추를 보이고 숨기는 데 씀)
+    const off = Math.abs(view.w - H.w) > 1 || Math.abs(view.x - H.x) > 1 || Math.abs(view.y - H.y) > 1;
+    if (off !== away) { away = off; svg.dispatchEvent(new CustomEvent("sceneview", { detail: { away } })); }
   }
   /* 가까이 보면 건물이 비쳐 보임: 충분히 확대했고 건물이 보이는 범위 안에 있을 때 */
   const OPEN_AT = 1.7;
@@ -492,7 +496,7 @@ function createScene(svg) {
   /* 키보드로 움직일 때는 0.2초 동안 부드럽게 (움직임 줄이기 설정이면 바로) */
   function glide(to) {
     cancelAnimationFrame(tween);
-    if (still) return show(to);
+    if (still.matches) return show(to);
     const from = { ...view }, t0 = performance.now();
     const step = now => {
       const t = Math.min(1, (now - t0) / 200), e = 1 - Math.pow(1 - t, 3);
@@ -621,6 +625,7 @@ function createScene(svg) {
 
   return {
     setDevices, setStatus, setValue, ping,
+    reset() { glide(home()); },          // 전체 보기로 돌아감
     /* 측정값 한 건이 옴: 그 방에 쌓아 두었다가 10건이 되면 병정 한 명이 들고 출발. 화면에 병정이 꽉 찼으면 다음 병정이 더 많이 들고 감 */
     reading(id) {
       if (paused || document.hidden) return;

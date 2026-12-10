@@ -75,7 +75,9 @@ function show(view) {
 }
 
 function enterDashboard(list) {
-  $("who-name").textContent = `${session.username} (${session.role})`;
+  // 역할은 우리말로 (아이디와 역할 이름이 같으면 "manager (manager)"처럼 겹쳐 보였음)
+  const role = Object.hasOwn(ROLE_KO, session.role) ? ROLE_KO[session.role] : session.role;
+  $("who-name").textContent = $("who-name").title = `${session.username} (${role})`;
   show("dash");
   startScene();
   if (list) renderDevices(list);
@@ -93,6 +95,7 @@ function logout(message = "") {
   alerts.clear();
   alertsState = "wait";
   $("toasts").replaceChildren(); $("toasts-dash").replaceChildren();
+  clearTimeout(fellTimer); fellTimer = 0; fell.length = 0; fellCard = null;
   alertPage = 0;
   // 표를 비움: 다음에 다른 계정(역할)으로 들어오면 단추 유무가 달라지므로 처음부터 다시 만듦
   rows.clear();
@@ -114,6 +117,7 @@ function logout(message = "") {
    서버가 주는 기기 한 대: {device_id, type, room, status, last_seen}
    방 이름과 기기 이름은 전부 서버가 준 목록에서 나옴 (여기에 적어 둔 이름은 없음) */
 const STATUS_KO = { online: "정상", stale: "멈춤", offline: "끊김" };
+const ROLE_KO = { manager: "관리자", viewer: "보기 전용" };
 const SPARK_N = 30;                 // 작은 그래프에 쓰는 최근 점 개수
 const HISTORY_MS = 5 * 60 * 1000;   // 처음 들어왔을 때 채워 넣는 기간
 const HISTORY_IMU_MS = 30 * 1000;   // imu는 1초에 여러 건이라 짧게만
@@ -230,6 +234,7 @@ async function loadPrefix() {
     if (!res.ok) return;
     const chip = $("prefix");
     chip.textContent = (await res.json()).prefix;
+    chip.title = `MQTT 토픽 prefix: ${chip.textContent}`;       // 길어서 잘려 보여도 전체를 볼 수 있게
     chip.hidden = false;
   } catch {
     /* 401이면 api()가 이미 로그인 화면으로 보냄 */
@@ -320,7 +325,7 @@ function buildRooms(list) {
     const table = el("table", "room");
     table.setAttribute("aria-label", room);
     const card = el("div", "room-box"), caption = el("div", "room-hd"), scroller = el("div", "room-scroll");
-    caption.append(el("b", "", room), el("span", "", `기기 ${devices.length}대`));
+    caption.append(el("h3", "", room), el("span", "", `기기 ${devices.length}대`));
     const head = el("tr");
     for (const [label, cls] of [["기기", ""], ["값", ""], ["추이", ""], ["수신", "ago"], ["상태", "state"]]) {
       const th = el("th", cls, label);
@@ -334,18 +339,27 @@ function buildRooms(list) {
       const tr = el("tr");
       const value = el("b"), unit = el("span", "unit"), sub = el("small");
       const val = el("td", "val");
-      val.append(value, unit, sub);
       const trend = el("td");
+      const command = !!kindOf(d.type).command;
       let line = null, button = null;
-      if (kindOf(d.type).command) {
+      if (command) {
+        // 명령을 받는 기기의 줄: 값 칸과 추이 칸을 하나로 합침. 윗줄에 값과 단추, 아랫줄에 명령 결과가 두 칸 너비로 들어감
+        const grid = el("div", "cmd"), now = el("span");
+        now.append(value, unit);
+        grid.append(now);
         // 단추는 manager일 때만 만듦. viewer 화면에는 아예 없음 (서버도 viewer의 명령은 403으로 거절)
         if (session.role === "manager") {
           button = el("button", "btn");
           button.type = "button";
           button.addEventListener("click", () => sendCommand(rows.get(d.device_id)));
-          trend.append(button);
+          grid.append(button);
         }
+        sub.setAttribute("role", "status");      // 명령 결과는 나중에 바뀌는 글자라 화면 낭독기에도 알림
+        grid.append(sub);
+        val.colSpan = 2;
+        val.append(grid);
       } else {
+        val.append(value, unit, sub);
         const svg = document.createElementNS(SVG, "svg");
         svg.setAttribute("class", "spark");
         svg.setAttribute("viewBox", "0 0 72 22");
@@ -369,11 +383,12 @@ function buildRooms(list) {
         more.append(line.parentNode);
         trend.append(more);
       }
-      tr.append(idCell, val, trend, agoCell, state);
+      if (command) tr.append(idCell, val, agoCell, state);
+      else tr.append(idCell, val, trend, agoCell, state);
       tbody.append(tr);
       const before = old.get(d.device_id);
       const row = { device: d, seen: d.last_seen, points: before ? before.points : [], asked: before ? before.asked : false,
-                    busy: before ? before.busy : false, note: before ? before.note : "", hint: before ? before.hint : null,
+                    busy: before ? before.busy : false, note: before ? before.note : "", noteKind: before ? before.noteKind : "", hint: before ? before.hint : null,
                     noteUntil: before ? before.noteUntil : 0, alarmUntil: before ? before.alarmUntil : 0,
                     tr, value, unit, sub, line, button, agoCell, pill };
       rows.set(d.device_id, row);
@@ -444,7 +459,9 @@ function paintValue(row) {
   if (kind.states || row.device.type === "imu") row.value.textContent = text;
   else roll(row.value, text);
   row.unit.textContent = last && kind.unit ? kind.unit : "";
-  row.sub.textContent = row.note || (last && kind.sub ? kind.sub(last.data) : "");
+  const subText = row.note || (last && kind.sub ? kind.sub(last.data) : "");
+  if (row.sub.textContent !== subText) row.sub.textContent = subText;      // 같은 글자를 다시 넣으면 화면 낭독기가 또 읽음
+  row.sub.className = row.note && row.noteKind ? `note-${row.noteKind}` : "";      // 명령 결과: 성공과 실패를 색으로 가름
   if (row.line) row.line.setAttribute("points", sparkPoints(row.points, kind));
   // 구성도의 센서 그림에도 지금 값을 알림 (문 열림 · 환풍기 켜짐 · 기준 대비 크기)
   if (scene) {
@@ -597,11 +614,42 @@ function onStatus(event) {
   try { item = JSON.parse(event.data); } catch { return; }
   const row = rows.get(item.device_id);
   if (!row) { loadDevices(); return; }
+  const was = row.device.status;
   row.device.status = item.status;
   paintStatus(row);
+  if (item.status !== was && (item.status === "offline" || item.status === "stale")) fallen(row, item.status);
+  if (item.status === "online") for (let k = fell.length - 1; k >= 0; k--) if (fell[k].id === item.device_id) fell.splice(k, 1);     // 알리기 전에 돌아온 기기는 뺌
   scene.setStatus(item.device_id, item.status);       // 구성도 안의 센서도 같이 흐려지거나 돌아옴
   if (item.device_id === detail.id) drawDetail();
   if (item.status !== "online" && Object.hasOwn(STATUS_KO, item.status)) scene.badge("sim", `${item.device_id} ${STATUS_KO[item.status]}`);
+}
+
+/* 기기가 끊기거나 멈추면 카드로도 알림. 여러 대가 잇달아 끊기면(예: sim 전체가 멈춤) 카드 한 장으로 묶음
+   첫 카드는 바로 뜨고, 그 뒤 몇 초 안에 더 끊긴 기기는 새 카드를 만들지 않고 맨 앞의 그 카드에 합쳐짐 */
+const FELL_JOIN_MS = 5000;
+const fell = [];
+let fellTimer = 0, fellCard = null;     // fellCard = { card, list, at }: 가장 최근에 띄운 끊김 카드
+function fallen(row, status) {
+  fell.push({ id: row.device.device_id, room: row.device.room, status });
+  if (!fellTimer) fellTimer = setTimeout(tellFallen, 150);
+}
+function tellFallen() {
+  let list = fell.splice(0);
+  fellTimer = 0;
+  if (!list.length) return;
+  // 방금 띄운 끊김 카드가 아직 맨 앞에 있으면 그 카드에 합침 (같은 기기는 새 상태로 바꿈)
+  const last = fellCard;
+  const join = last && last.card.isConnected && !last.card.nextElementSibling && !last.card.classList.contains("out") && !last.card.contains(document.activeElement) && !last.card.matches(":hover") && Date.now() - last.at < FELL_JOIN_MS;
+  if (join) { list = last.list.concat(list); last.card.remove(); }
+  list = [...new Map(list.map(x => [x.id, x])).values()];       // 같은 기기는 한 번만 (나중 상태로)
+  const show = a => { fellCard = { card: toast({ ...a, quiet: true, still: join }), list, at: Date.now() }; };
+  const cut = list.some(x => x.status === "offline"), mixed = cut && list.some(x => x.status !== "offline");
+  if (list.length === 1) {
+    show({ type: cut ? "연결 끊김" : "값이 멈춤", message: cut ? "기기와의 연결이 끊어졌습니다" : "측정값이 한동안 오지 않습니다", room: list[0].room, device_id: list[0].id });
+    return;
+  }
+  const names = list.slice(0, 3).map(x => x.id).join(", ") + (list.length > 3 ? ` 외 ${list.length - 3}대` : "");
+  show({ type: `기기 ${list.length}대 ${mixed ? "끊김 또는 멈춤" : cut ? "연결 끊김" : "값이 멈춤"}`, message: names, where: [...new Set(list.map(x => x.room))].join(", ") });
 }
 
 /* ── 기기 상세: 큰 그래프 ─────────────────────────────────────
@@ -896,8 +944,9 @@ function syncPause() {
 /* ── 환풍기 명령 (manager) ───────────────────────────────────
    응답: {cmd_id, result, state}. result = acked(기기가 응답) · state_confirmed(응답은 없었지만 상태로 확인) · failed
    서버가 최대 10초 기다린 뒤 답하므로 그동안 단추를 잠가 둠 */
-const RESULT_KO = { acked: "적용됨", state_confirmed: "적용됨 (상태 확인)", failed: "실패 (응답 없음)" };
+const RESULT_KO = { acked: "적용됨", state_confirmed: "적용됨 (상태로 확인)", failed: "기기가 응답하지 않았습니다. 다시 눌러 보세요." };
 const NOTE_MS = 15 * 1000;            // 명령 결과 글자를 보여 두는 시간
+const NOTE_BAD_MS = 60 * 1000;        // 실패는 못 보고 지나치지 않게 더 오래 둠
 
 function newKey() {
   // 누를 때마다 새 열쇠. 같은 열쇠로 다시 보내면 서버가 명령을 또 내보내지 않고 앞의 결과를 돌려줌
@@ -910,7 +959,8 @@ async function sendCommand(row) {
   const action = row.button.textContent === "끄기" ? "off" : "on";
   row.busy = true;
   row.noteUntil = 0;
-  row.note = "명령 보내는 중";
+  row.note = "명령 보내는 중…";
+  row.noteKind = "";
   paintValue(row);
   const car = scene.send(["browser-app", "app-broker", "broker-sim"], "cmd");        // 명령이 가는 길
   try {
@@ -922,26 +972,33 @@ async function sendCommand(row) {
     if (res.ok) {
       const body = await res.json();
       row.note = Object.hasOwn(RESULT_KO, body.result) ? RESULT_KO[body.result] : String(body.result);
+      row.noteKind = body.result === "failed" ? "bad" : "ok";
       if (body.state) row.hint = body.state;
       if (body.result === "acked") scene.send(["sim-broker", "broker-app", "app-browser"], "ack", car);   // ack가 돌아오는 길 (그 자동차가 닿은 뒤에)
       if (body.result === "failed") scene.badge("sim", "응답 없음");
     } else {
-      row.note = res.status === 403 ? "권한이 없습니다" : `명령 실패 (${res.status})`;
+      row.note = res.status === 403 ? "권한이 없습니다. 관리자 계정만 보낼 수 있습니다." : `서버가 명령을 받지 않았습니다 (오류 ${res.status}). 다시 눌러 보세요.`;
+      row.noteKind = "bad";
       scene.drop(car); scene.badge("app", "명령 거절");      // sim까지 가지 못한 명령
     }
   } catch (e) {
     scene.drop(car);
     if (e === STALE || !session) return;      // 로그아웃했거나 이미 로그인 화면으로 돌아감
-    row.note = "명령을 보내지 못했습니다";
+    row.note = "서버에 닿지 못했습니다. 연결을 확인하고 다시 눌러 보세요.";
+    row.noteKind = "bad";
     scene.badge("browser", "전송 실패");
   }
   // 표가 다시 만들어졌을 수 있으니 지금 화면에 있는 줄을 찾아 고침
   const now = rows.get(row.device.device_id) || row;
   now.busy = false;
   now.note = row.note;
-  now.noteUntil = Date.now() + NOTE_MS;
+  now.noteKind = row.noteKind;
+  now.noteUntil = Date.now() + (row.noteKind === "bad" ? NOTE_BAD_MS : NOTE_MS);
   now.hint = row.hint;
   paintValue(now);
+  // 결과 글자로 줄이 길어져 표 아래로 가려지면 그 표만 올려서 보이게 함 (페이지나 옆 방은 건드리지 않음)
+  const pane = now.tr.closest(".room-scroll");
+  if (pane) { const over = now.tr.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom; if (over > 0) pane.scrollTop += over; }
 }
 
 /* ── 경보 ─────────────────────────────────────────────────
@@ -1018,18 +1075,18 @@ function renderAlerts(freshId) {
    대시보드에서는 구성도 칸의 왼쪽 아래, 상세 창이 열려 있으면 화면 오른쪽 아래 */
 const TOAST_MS = 7000;
 function toast(a) {
-  const inDetail = $("view-detail").open, box = $(inDetail ? "toasts" : "toasts-dash"), card = el("div", "toast"), go = el("a", "toast-go"), close = el("button", "toast-x", "닫기");
-  go.href = detailHref(a.device_id);
-  go.append(el("b", "", a.type), el("span", "", a.message), el("small", "", `${a.room} ${a.device_id}`));      // 서버에서 온 글자라 textContent로
+  const inDetail = $("view-detail").open, box = $(inDetail ? "toasts" : "toasts-dash"), card = el("div", (a.quiet ? "toast toast-quiet" : "toast") + (a.still ? " toast-still" : "")), go = el(a.device_id ? "a" : "div", "toast-go"), close = el("button", "toast-x", "닫기");
+  if (a.device_id) go.href = detailHref(a.device_id);        // 여러 기기를 묶은 카드는 갈 곳이 하나가 아니라 링크가 아님
+  go.append(el("b", "", a.type), el("span", "", a.message), el("small", "", a.where || `${a.room} ${a.device_id}`));      // 서버에서 온 글자라 textContent로
   close.type = "button";
-  close.setAttribute("aria-label", `${a.device_id} 경보 알림 닫기`);
+  close.setAttribute("aria-label", `${a.device_id || a.type} 알림 닫기`);
   let timer = 0, hover = false, focus = false;
   const leave = () => { clearTimeout(timer); card.classList.add("out"); setTimeout(() => card.remove(), calm.matches ? 0 : 200); };
   const wait = ms => { clearTimeout(timer); timer = setTimeout(leave, ms); };
   // 마우스를 올렸거나 초점이 있으면 사라지지 않고 기다림. 둘 다 떠났을 때 다시 셈
   const hold = () => { if (hover || focus) clearTimeout(timer); else wait(3000); };
   close.addEventListener("click", leave);
-  go.addEventListener("click", leave);
+  if (a.device_id) go.addEventListener("click", leave);
   card.addEventListener("mouseenter", () => { hover = true; hold(); });
   card.addEventListener("mouseleave", () => { hover = false; hold(); });
   card.addEventListener("focusin", () => { focus = true; hold(); });
@@ -1040,6 +1097,7 @@ function toast(a) {
   while (box.children.length >= 3) box.firstChild.remove();
   box.append(card);
   wait(TOAST_MS);
+  return card;
 }
 
 function onAlert(event) {
@@ -1063,8 +1121,17 @@ async function onLogin(event) {
   event.preventDefault();             // 폼의 기본 동작(페이지 새로 열기)을 막음
   const button = $("login-button");
   const username = $("username").value.trim();
+  const wrong = (message, bad) => {
+    $("login-error").textContent = message;
+    for (const id of ["username", "password"]) $(id).setAttribute("aria-invalid", String(bad));
+    refocus = bad ? $("password") : null;
+  };
+  let refocus = null;
   button.disabled = true;
-  $("login-error").textContent = "";
+  button.setAttribute("aria-busy", "true");
+  button.textContent = "들어가는 중…";
+  wrong("", false);
+  refocus = null;
   try {
     const res = await fetch(API + "/auth/login", {
       method: "POST",
@@ -1072,20 +1139,26 @@ async function onLogin(event) {
       body: JSON.stringify({ username, password: $("password").value }),
     });
     if (res.status === 401) {
-      $("login-error").textContent = "아이디 또는 비밀번호가 틀렸습니다.";
+      wrong("아이디 또는 비밀번호가 틀렸습니다. 다시 입력해 주세요.", true);
       return;
     }
     if (!res.ok) {
-      $("login-error").textContent = `로그인 실패 (${res.status})`;
+      wrong(`서버가 로그인을 처리하지 못했습니다 (오류 ${res.status}). 잠시 뒤 다시 눌러 주세요.`, false);
       return;
     }
     const body = await res.json();
     saveSession({ token: body.access_token, role: body.role, username });
     enterDashboard();
   } catch {
-    $("login-error").textContent = "서버에 연결할 수 없습니다.";
+    wrong("서버에 연결할 수 없습니다. 서버가 켜져 있는지 확인한 뒤 다시 눌러 주세요.", false);
   } finally {
     button.disabled = false;
+    button.setAttribute("aria-busy", "false");
+    button.textContent = "들어가기";
+    // 실패하면 고칠 곳으로 초점을 옮김 (틀린 비밀번호는 통째로 골라 바로 다시 칠 수 있게)
+    if ($("view-login").hidden) refocus = null;
+    else if (refocus) { refocus.focus(); refocus.select(); }
+    else if (document.activeElement === document.body) button.focus();     // 잠가 둔 동안 단추가 초점을 잃었으면 돌려줌
   }
 }
 
@@ -1093,6 +1166,12 @@ async function onLogin(event) {
 async function start() {
   $("login-form").addEventListener("submit", onLogin);
   $("logout").addEventListener("click", () => logout());
+  // 구성도를 옮기거나 확대한 동안에만 "전체 보기" 단추가 보임
+  $("scene").addEventListener("sceneview", event => { $("scene-home").hidden = !event.detail.away; });
+  $("scene-home").addEventListener("click", () => { $("scene").focus({ preventScroll: true }); scene.reset(); });
+  // 쓰는 도중에 "움직임 줄이기"를 켜면 흐름도 멈춤
+  for (const id of ["username", "password"]) $(id).addEventListener("input", () => { $("username").removeAttribute("aria-invalid"); $("password").removeAttribute("aria-invalid"); });
+  if (calm.addEventListener) calm.addEventListener("change", () => { if (calm.matches && scene && !scene.paused) { scene.setPaused(true); syncPause(); } });
   $("pause").addEventListener("click", () => { scene.setPaused(!scene.paused); syncPause(); });
   $("chart").addEventListener("pointermove", onChartMove);
   $("chart").addEventListener("pointerleave", () => { detail.hover = null; drawDetail(); });

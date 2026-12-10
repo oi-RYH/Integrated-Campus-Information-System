@@ -32,10 +32,10 @@
     <form class="login" id="login-form">
       <h2>로그인</h2>
       <label>아이디
-        <input id="username" autocomplete="username" required>
+        <input id="username" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
       </label>
       <label>비밀번호
-        <input id="password" type="password" autocomplete="current-password" required>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
       </label>
       <p class="error" id="login-error" role="alert"></p>
       <button class="btn" id="login-button">들어가기</button>
@@ -56,7 +56,8 @@
       <div class="stage">
         <svg id="scene" class="diagram" tabindex="0" role="img" aria-label="시스템 구성도: 건물의 센서(sim)에서 mosquitto, app을 거쳐 DB와 브라우저로 이어지는 길. 끌어서 이동, 휠로 확대. 키보드는 방향키와 + − 0"></svg>
         <!-- 대시보드에서 새 경보 카드가 겹쳐 쌓이는 자리 (구성도 칸의 왼쪽 아래) -->
-        <div class="toasts toasts-dash" id="toasts-dash" role="region" aria-label="새 경보" aria-live="polite"></div>
+        <button class="btn btn-quiet scene-home" type="button" id="scene-home" hidden>전체 보기</button>
+        <div class="toasts toasts-dash" id="toasts-dash" role="region" aria-label="새 알림" aria-live="polite"></div>
       </div>
     </section>
     <section class="alerts" aria-labelledby="alerts-h">
@@ -73,7 +74,8 @@
     </section>
     </div>
     <p class="notice" id="rooms-note" role="status" hidden></p>
-    <section class="rooms" id="rooms" aria-label="방별 현황"></section>
+    <h2 class="vh" id="rooms-h">방별 현황</h2>
+    <section class="rooms" id="rooms" aria-labelledby="rooms-h"></section>
   </div>
 
   <!-- 화면 3: 기기 상세 (주소가 #/devices/<기기>일 때 대시보드 위에 뜨는 창) -->
@@ -90,13 +92,13 @@
     </div>
     <div class="lead-row">
       <section class="chart-panel" aria-labelledby="d-chart-h">
-        <div class="flow-hd"><h2 id="d-chart-h">추이</h2><p class="readout"><span id="d-read-k"></span><b id="d-read-v"></b><span id="d-read-t"></span></p></div>
+        <div class="flow-hd"><h3 id="d-chart-h">추이</h3><p class="readout"><span id="d-read-k"></span><b id="d-read-v"></b><span id="d-read-t"></span></p></div>
         <svg id="chart" class="chart" role="img" aria-label="고른 기간의 값 변화. 같은 값은 옆의 최근 측정 표에 있습니다"></svg>
         <dl class="stats" id="d-stats"></dl>
         <p class="d-limit" id="d-limit"></p>
       </section>
       <section class="recent" aria-labelledby="d-recent-h">
-        <div class="sec-hd"><h2 id="d-recent-h">최근 측정</h2><span class="count" id="d-recent-n"></span></div>
+        <div class="sec-hd"><h3 id="d-recent-h">최근 측정</h3><span class="count" id="d-recent-n"></span></div>
         <table>
           <thead><tr><th scope="col">시각</th><th scope="col" class="num">값</th></tr></thead>
           <tbody id="d-rows"></tbody>
@@ -104,7 +106,7 @@
       </section>
     </div>
     <!-- 상세 창이 열려 있을 때 새 경보 카드가 쌓이는 자리 (창 안에 있어야 창 위에 보임) -->
-    <div class="toasts" id="toasts" role="region" aria-label="새 경보" aria-live="polite"></div>
+    <div class="toasts" id="toasts" role="region" aria-label="새 알림" aria-live="polite"></div>
   </dialog>
 </main>
 <script src="/scene.js"></script>
