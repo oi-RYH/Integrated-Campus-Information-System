@@ -179,6 +179,10 @@ thead th { color: var(--color-muted); font-weight: 400; font-size: var(--text-xs
 .stats dt { color: var(--color-muted); font-size: var(--text-xs); }
 .stats dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .d-limit { margin-top: var(--space-2xs); }
+.d-fail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
+.d-fail.is-on { margin-top: var(--space-sm); }
+.d-fail [aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.d-fail p { margin: 0; color: var(--color-alarm); font-size: var(--text-sm); font-weight: 700; }
 .recent td { font-size: var(--text-xs); }
 .num { text-align: right; }
 

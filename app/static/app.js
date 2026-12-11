@@ -141,12 +141,13 @@ function imuPeak(data) {
 }
 
 /* 기기 종류마다 "data에서 무엇을 대표값으로 보여 줄지". states가 있으면 숫자가 아니라 상태(계단 그래프)
-   limit: 상세 그래프에 긋는 경보 기준선. 경보 판정은 서버가 하고, 여기 숫자는 선을 긋는 데만 씀 (계약 5절과 같은 값. 정원은 메시지에 든 값) */
+   limit: 경보 기준. 경보 판정은 서버가 하고, 여기 숫자는 상세 그래프의 기준선과 "아직 기준을 넘어 있는 줄"의 색에만 씀
+   (계약 5절과 같은 값. 정원은 메시지에 든 값). above: 기준과 같을 때는 넘은 것으로 치지 않는 종류 (정원) */
 const KIND = {
   env:       { label: "온도", value: d => d.temperature, unit: "°C", dp: 1, limit: () => 30, sub: d => (isNum(d.humidity) ? `습도 ${d.humidity.toFixed(0)}%` : ""),
                more: [{ label: "습도", value: d => d.humidity, unit: "%", dp: 0 }] },
   co2:       { label: "CO2", value: d => d.co2, unit: "ppm", dp: 0, limit: () => 2500 },
-  occupancy: { label: "재실 인원", value: d => d.count, unit: "명", dp: 0, limit: d => d.capacity, sub: d => (isNum(d.capacity) ? `정원 ${d.capacity}` : "") },
+  occupancy: { label: "재실 인원", value: d => d.count, unit: "명", dp: 0, limit: d => d.capacity, above: true, sub: d => (isNum(d.capacity) ? `정원 ${d.capacity}` : "") },
   power:     { label: "전력", value: d => d.power, unit: "W", dp: 1, limit: () => 600 },
   imu:       { label: "최대 가속도", value: imuPeak, unit: "g", dp: 2, limit: () => 2.5, sub: () => "최대 가속도" },
   door:      { label: "문 상태", value: d => d.state, states: ["closed", "open"] },
@@ -404,9 +405,24 @@ function buildRooms(list) {
 function paintStatus(row) {
   const status = row.device.status;
   const known = Object.hasOwn(STATUS_KO, status);
-  row.tr.className = (known ? `is-${status}` : "") + (row.alarmUntil > Date.now() ? " is-alarm" : "");
+  row.tr.className = known ? `is-${status}` : "";
+  markAlarm(row);
   row.pill.className = known ? `st st-${status}` : "st";
   row.pill.textContent = known ? STATUS_KO[status] : "확인 중";
+}
+
+/* 줄의 경보 색: 경보가 온 뒤 잠깐(ALARM_MARK_MS), 그리고 마지막 값이 기준을 넘어 있는 동안 계속
+   서버는 구간이 시작될 때 경보를 한 번만 보내고 끝났다는 신호는 없어서, "아직 진행 중"은 마지막 값으로 가림
+   값이 더 오지 않는 기기(끊김 · 멈춤)의 마지막 값은 지금 값이 아니므로 치지 않음. 문과 환풍기는 기준이 없어 시간만 씀 */
+function overLimit(row) {
+  const kind = kindOf(row.device.type), last = row.points[row.points.length - 1];
+  if (!last || !kind.limit || row.device.status !== "online") return false;
+  const limit = kind.limit(last.data);
+  return isNum(limit) && (kind.above ? last.v > limit : last.v >= limit);
+}
+
+function markAlarm(row) {
+  row.tr.classList.toggle("is-alarm", row.alarmUntil > Date.now() || overLimit(row));
 }
 
 function updateAges() {
@@ -419,9 +435,9 @@ function updateAges() {
       row.note = "";
       paintValue(row);
     }
-    if (row.alarmUntil && row.alarmUntil <= now) {     // 경보 표시 시간이 끝난 줄은 원래 색으로
+    if (row.alarmUntil && row.alarmUntil <= now) {     // 경보 표시 시간이 끝난 줄은 원래 색으로 (값이 아직 기준 위면 그대로)
       row.alarmUntil = 0;
-      paintStatus(row);
+      markAlarm(row);
     }
   }
 }
@@ -463,6 +479,7 @@ function paintValue(row) {
   if (row.sub.textContent !== subText) row.sub.textContent = subText;      // 같은 글자를 다시 넣으면 화면 낭독기가 또 읽음
   row.sub.className = row.note && row.noteKind ? `note-${row.noteKind}` : "";      // 명령 결과: 성공과 실패를 색으로 가름
   if (row.line) row.line.setAttribute("points", sparkPoints(row.points, kind));
+  markAlarm(row);
   // 구성도의 센서 그림에도 지금 값을 알림 (문 열림 · 환풍기 켜짐 · 기준 대비 크기)
   if (scene) {
     const limit = last && kind.limit ? kind.limit(last.data) : null;
@@ -659,7 +676,7 @@ const RANGES = [["5분", 5 * 60e3], ["30분", 30 * 60e3], ["1시간", 3600e3], [
 const RANGES_IMU = [["1분", 60e3], ["5분", 5 * 60e3]];     // imu는 1초에 여러 건이고 한 건이 커서 짧게만
 const rangesOf = type => (type === "imu" ? RANGES_IMU : RANGES);
 const fieldsOf = type => { const k = kindOf(type); return [k, ...(k.more || [])]; };
-const detail = { id: null, field: 0, range: 1, points: [], seqs: new Set(), limit: undefined, hover: null, loading: false, failed: false, load: 0, geom: null };
+const detail = { id: null, field: 0, range: 1, points: [], seqs: new Set(), limit: undefined, hover: null, loading: false, failed: false, retrying: false, load: 0, geom: null };
 const TITLE = document.title;
 
 const serverNow = () => Date.now() + serverSkew;
@@ -687,6 +704,7 @@ function showView() {
   }
   if (detail.id === id) return;
   detail.id = id;
+  detail.failed = false;                // 앞에 보던 기기의 실패는 이 기기와 상관없음
   detail.field = 0;
   detail.range = row.device.type === "imu" ? 0 : 1;
   buildDetail();
@@ -738,13 +756,16 @@ function addDetailItems(items) {
   if (drop) detail.points.splice(0, drop);
 }
 
-async function loadDetail() {
+/* retry: 못 받은 것을 다시 받는 중인가 (다시 시도 단추, 또는 못 받은 상태에서 기간 바꿈 · 다시 연결). 그동안 알림 자리를 비우지 않음 */
+async function loadDetail(retry = false) {
   const d = rows.get(detail.id).device;
   const mine = ++detail.load;           // 기간을 연달아 바꾸면 마지막 요청만 씀
   detail.points = [];
   detail.seqs = new Set();
   detail.limit = undefined;
   detail.loading = true;
+  detail.retrying = retry || detail.failed;
+  detail.failed = false;
   drawDetail();
   const from = Math.round(serverNow() - rangesOf(d.type)[detail.range][1]);
   const items = [];
@@ -764,9 +785,20 @@ async function loadDetail() {
   }
   if (mine !== detail.load || !detail.id) return;
   detail.loading = false;
+  detail.retrying = false;
   detail.failed = failed;
+  const onRetry = document.activeElement === $("d-retry");
   addDetailItems(items);
   drawDetail();
+  // 초점이 다시 시도 단추에 있었는데 단추가 사라졌으면(성공) 창 제목으로 옮김. 다른 곳으로 옮겨 간 초점은 건드리지 않음
+  if (onRetry && !failed) $("d-title").focus({ preventScroll: true });
+}
+
+/* 과거 값을 못 받았으면 그래프 아래에 알림과 다시 시도 단추를 계속 둠
+   (실시간 값은 계속 들어와 그래프가 그려지므로, 알림이 없으면 앞쪽이 비어 있는 까닭을 알 수 없음) */
+function retryDetail() {
+  if (!detail.id || detail.loading) return;
+  loadDetail(true);
 }
 
 /* 점이 그래프 폭(px)보다 많으면 2px 칸마다 가장 낮은 점과 높은 점만 남김 (짧은 튐이 사라지지 않게)
@@ -879,7 +911,7 @@ function drawDetail() {
       for (let k = 0; k <= 24; k++) wavy += `${k ? "L" : "M"}${n1(m.l + 16 + (W - m.l - m.r - 32) * k / 24)} ${n1(cy + Math.sin(k / 2.2) * (H - m.t - m.b) * 0.16)}`;
       g += `<path class="skel-line" d="${wavy}"/><text x="${cx}" y="${H - m.b - 10}" text-anchor="middle">불러오는 중</text>`;
     } else {
-      const [title, hint] = detail.failed ? ["값을 불러오지 못했습니다", "잠시 뒤 다시 열어 보세요"] : ["이 기간에 받은 값이 없습니다", "다른 기간을 골라 보세요"];
+      const [title, hint] = detail.failed ? ["값을 불러오지 못했습니다", "아래의 다시 시도를 눌러 보세요"] : ["이 기간에 받은 값이 없습니다", "다른 기간을 골라 보세요"];
       g += `<g class="empty-pic" transform="translate(${n1(cx - 24)} ${n1(cy - 56)})">${ICON.chart}</g><text class="empty-t" x="${cx}" y="${cy + 14}" text-anchor="middle">${title}</text><text x="${cx}" y="${cy + 34}" text-anchor="middle">${hint}</text>`;
     }
   }
@@ -893,7 +925,15 @@ function drawDetail() {
   $("d-limit").textContent = limit !== null && !limitShown && !step ? `경보 기준 ${text(limit)}${f.unit} (그래프 범위 밖)` : "";
 
   const stats = $("d-stats");
-  stats.hidden = step || !points.length;
+  // 과거 값을 못 받은 동안: 까닭과 다시 시도 단추. 방금 들어온 몇 점만으로 낸 최소 · 평균 · 최대는 보이지 않음
+  const retrying = detail.loading && detail.retrying;
+  // 알림 글자의 자리(role=status)는 늘 화면에 두고 글자만 바꿈: 숨겼다 꺼내면서 글자를 넣으면 화면 낭독기가 못 읽는 일이 있음
+  $("d-fail").classList.toggle("is-on", detail.failed || retrying);
+  $("d-retry").hidden = !detail.failed && !retrying;
+  const failText = retrying ? "이전 값을 다시 받는 중입니다" : !detail.failed ? "" : points.length ? "이전 값을 불러오지 못했습니다. 그래프에는 방금 들어온 값만 있습니다." : "이전 값을 불러오지 못했습니다.";
+  if ($("d-fail-t").textContent !== failText) $("d-fail-t").textContent = failText;
+  $("d-retry").setAttribute("aria-disabled", String(retrying));     // disabled로 하면 초점이 단추에서 떨어짐
+  stats.hidden = step || !points.length || detail.failed || detail.loading;
   stats.replaceChildren();
   if (!stats.hidden) {
     let a = Infinity, b = -Infinity, sum = 0;
@@ -1005,7 +1045,7 @@ async function sendCommand(row) {
    서버가 주는 경보 한 건: {alert_id, type, device_id, room, started_at, created_at, message}
    처음에 /alerts로 전부 받고, 그 뒤로는 실시간 alert 이벤트를 앞에 붙임. 같은 alert_id는 한 번만 */
 const ALERT_PAGE = 5;                 // 한 쪽에 보이는 건수
-const ALARM_MARK_MS = 30 * 1000;      // 경보가 난 기기 줄을 물들여 두는 시간
+const ALARM_MARK_MS = 30 * 1000;      // 경보가 난 기기 줄을 적어도 이만큼은 물들여 둠 (그 뒤로는 값이 기준 위인 동안)
 const alerts = new Map();             // alert_id → 경보
 let alertsState = "wait";             // wait: 받아 오는 중 · ok: 받음 · failed: 못 받음
 let alertPage = 0;
@@ -1112,7 +1152,7 @@ function onAlert(event) {
   const row = rows.get(a.device_id);
   if (row) {
     row.alarmUntil = Date.now() + ALARM_MARK_MS;
-    paintStatus(row);
+    markAlarm(row);
   }
 }
 
@@ -1184,6 +1224,7 @@ async function start() {
   $("view-detail").addEventListener("pointerdown", event => { downOutside = outside(event); });
   $("view-detail").addEventListener("click", event => { if (downOutside && outside(event)) location.hash = "#/"; downOutside = false; });
   $("d-close").addEventListener("click", () => { location.hash = "#/"; });
+  $("d-retry").addEventListener("click", retryDetail);
   window.addEventListener("resize", drawDetail);
   $("pg-prev").addEventListener("click", () => { alertPage--; renderAlerts(); });
   $("pg-next").addEventListener("click", () => { alertPage++; renderAlerts(); });
