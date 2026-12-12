@@ -1,6 +1,5 @@
 # 저장소 루트에 .gitignore 로 복사
 .env
-grade-report/
 .grader-override.yaml
 __pycache__/
 *.pyc

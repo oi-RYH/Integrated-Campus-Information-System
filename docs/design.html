@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>교육기관 통합 정보 시스템 설계 문서</title>
+<style>
+  @page { size: A4; margin: 14mm 14mm 14mm 14mm; }
+  :root { --ink: #1c1c1c; --muted: #555; --line: #999; --wash: #f1efe9; }
+  * { box-sizing: border-box; }
+  html { font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; font-size: 9.2pt; line-height: 1.42; color: var(--ink); }
+  body { margin: 0; }
+  h1 { font-size: 15pt; margin: 0 0 1mm; }
+  .by { color: var(--muted); margin: 0 0 3mm; }
+  h2 { font-size: 11.5pt; margin: 4mm 0 1.5mm; padding-bottom: 0.8mm; border-bottom: 1.2pt solid var(--ink); break-after: avoid; }
+  h3 { font-size: 9.6pt; margin: 2.6mm 0 0.8mm; break-after: avoid; }
+  p { margin: 0 0 1.4mm; }
+  ul { margin: 0 0 1.4mm; padding-left: 4.2mm; }
+  li { margin: 0 0 0.4mm; }
+  table { width: 100%; border-collapse: collapse; margin: 1mm 0 2mm; font-size: 8.4pt; }
+  th, td { border: 0.5pt solid var(--line); padding: 0.9mm 1.3mm; vertical-align: top; text-align: left; }
+  th { background: var(--wash); font-weight: 700; }
+  tr { break-inside: avoid; }
+  code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 0.92em; }
+  .flow { display: flex; align-items: stretch; gap: 0; margin: 1.5mm 0 2mm; font-size: 8.4pt; }
+  .box { flex: 1; border: 0.8pt solid var(--ink); padding: 1.2mm 1.5mm; background: #fff; }
+  .box b { display: block; font-size: 9pt; }
+  .arrow { flex: 0 0 17mm; display: flex; flex-direction: column; justify-content: center; text-align: center; font-size: 7.4pt; color: var(--muted); line-height: 1.25; }
+  .arrow i { font-style: normal; font-size: 11pt; color: var(--ink); }
+  .note { color: var(--muted); font-size: 8.2pt; }
+  .choice { break-inside: avoid; }
+  .page { break-before: page; }
+  figure { margin: 0 0 5mm; break-inside: avoid; }
+  figure img { display: block; max-width: 100%; max-height: 105mm; border: 0.5pt solid var(--line); }
+  figcaption { font-size: 8.6pt; margin-top: 1mm; }
+  figcaption b { margin-right: 1.5mm; }
+</style>
+</head>
+<body>
+
+<h1>교육기관 통합 정보 시스템 설계 문서</h1>
+<p class="by">네트워크구조및설계 기말 프로젝트 · 202201662 배정훈 · 저장소 oi-RYH/Integrated-Campus-Information-System · prefix <code>inu/s105f</code></p>
+
+<h2>1. 아키텍처</h2>
+
+<div class="flow">
+  <div class="box"><b>sim</b>센서 시뮬레이터<br>기기 12대, 방 3개</div>
+  <div class="arrow">MQTT 1883<br><i>⇄</i>sim 계정</div>
+  <div class="box"><b>mosquitto</b>브로커<br>계정 3개 + ACL, 익명 거부</div>
+  <div class="arrow">MQTT 1883<br><i>⇄</i>bridge 계정</div>
+  <div class="box"><b>app</b>FastAPI<br>검증 · 저장 · 상태 · 경보 · 명령</div>
+  <div class="arrow">HTTP 8000<br><i>⇄</i>JWT</div>
+  <div class="box"><b>브라우저</b>대시보드<br>REST + SSE</div>
+</div>
+<p>컨테이너 세 개가 compose의 내부 네트워크 하나에 있고, 호스트에 여는 포트는 app의 8000 하나입니다. app은 SQLite 파일(<code>appdata</code> 볼륨) 하나에 저장합니다. 대시보드는 app이 정적 파일로 직접 내보내므로 별도 웹 서버가 없습니다.</p>
+
+<h3>구간표</h3>
+<table>
+  <tr><th style="width:17%">구간</th><th style="width:13%">프로토콜 · 포트</th><th style="width:27%">인증 · 권한</th><th>끊기면 보이는 증상</th></tr>
+  <tr><td>sim ↔ mosquitto</td><td>MQTT 1883 (내부)</td><td>sim 계정. 측정값 · status · ack 쓰기, cmd 받기</td><td>갑자기 끊김: LWT로 offline. 데이터만 멈춤: 30초 뒤 stale</td></tr>
+  <tr><td>app ↔ mosquitto</td><td>MQTT 1883 (내부)</td><td>bridge 계정. 전부 읽기, cmd만 쓰기</td><td>30초 뒤 모든 기기가 동시에 stale, 명령은 즉시 failed</td></tr>
+  <tr><td>브라우저 → app (REST)</td><td>HTTP 8000 (공개)</td><td>로그인 뒤 JWT Bearer 헤더, 1시간. viewer는 조회, manager는 조회 + 명령</td><td>페이지가 안 열림. 토큰 만료 시 401</td></tr>
+  <tr><td>브라우저 → app (SSE)</td><td>HTTP 8000 (공개)</td><td>같은 JWT를 <code>?token=</code> 쿼리로</td><td>숫자가 멈춤. 3초 뒤 자동 재접속, 만료면 다시 로그인</td></tr>
+</table>
+
+<h3>저장 구조 (SQLite, 표 4개)</h3>
+<table>
+  <tr><th style="width:13%">표</th><th style="width:20%">한 줄의 의미</th><th style="width:20%">쌓이는 방식</th><th>주요 칸</th></tr>
+  <tr><td>readings</td><td>측정 메시지 1개</td><td>추가만</td><td>device_id · seq · ts · received_at · data(JSON 그대로). UNIQUE(device_id, seq)</td></tr>
+  <tr><td>devices</td><td>기기 1대</td><td>덮어쓰기</td><td>type · room · last_status · last_seen · status</td></tr>
+  <tr><td>alerts</td><td>경보 구간 1개</td><td>추가</td><td>alert_id · type · device_id · room · started_at · created_at</td></tr>
+  <tr><td>commands</td><td>환기 명령 1건</td><td>추가</td><td>cmd_id · idem_key · result(pending 포함) · state · created_at</td></tr>
+</table>
+<p>메시지 한 건의 처리 순서는 수신 시각 기록 → 입력 검증 → 저장(중복이면 여기서 멈춤) → 기기 상태 갱신 → 경보 판정 → SSE 전송입니다. 측정값 저장, 기기 갱신, 경보 저장은 한 트랜잭션이고 SSE는 commit 뒤에 나갑니다.</p>
+
+<h2>2. 신뢰성 설계</h2>
+<table>
+  <tr><th style="width:13%">항목</th><th style="width:45%">방법 (숫자)</th><th>실측</th></tr>
+  <tr><td>중복 제거</td><td>키는 (device_id, seq). readings 표의 UNIQUE 제약과 <code>INSERT OR IGNORE</code>. 새로 저장된 메시지만 경보 판정과 SSE로 넘김. 중복도 last_seen은 갱신</td><td>채점 5회 모두 중복 저장 0건, 값 불일치 0건, 저장률 100% (3,795~4,138건)</td></tr>
+  <tr><td>입력 검증 위치</td><td>저장 · 경보 · SSE 앞의 한 곳(<code>validate.py</code>). JSON 객체, 필수 키 4개, seq · ts는 유한한 숫자(bool · NaN · Infinity 제외), 종류별 범위와 허용 상태값. ts 범위는 검사하지 않음</td><td>깨진 메시지 120초 주입: 거부 856건 = DB의 빠진 seq 856건. 주입 중 health 100%, 잘못된 값 저장 0</td></tr>
+  <tr><td>stale 판정</td><td>last_status가 offline이면 offline. 아니면 지금 − max(last_seen, 앱 시작 시각, online 복귀 시각)이 30초(vent 90초)를 넘으면 stale. door는 stale 없음. 0.5초마다 점검</td><td>마지막 데이터 뒤 30.35초에 stale (vent 90.0초). 채점 29~30초. 끊김 → offline 1초 이내(LWT 0.16초), 정상 기기 오표시 0회</td></tr>
+  <tr><td>경보 구간 · 중복 억제</td><td>경보 1건 = 구간 1개. 조건을 만족하는 첫 메시지에서 즉시 경보, 만족하지 않는 메시지에서 구간 끝. 끝난 뒤 60초 안에 다시 만족하면 같은 구간. 문은 열린 뒤 120초가 지난 시점이 시작. 재시작하면 DB의 최근 측정값을 다시 흘려 구간 상태를 복구(경보는 내지 않음)</td><td>채점 5회: 구간 6~8개 전부 탐지, 늦음 · 놓침 · 오경보 · 중복 0. 지연 0.0~2.0초 (기준 30초)</td></tr>
+  <tr><td>명령 ack 대기와 그 뒤</td><td>발송 전에 대기함을 만들고 0초부터 ack와 측정값을 모음. 2초 안에 ack가 오면 acked. 없으면 state가 요청과 같고 last_cmd가 이 cmd_id인 측정값으로 state_confirmed. 10초까지 둘 다 없으면 failed. 재전송 없음. 같은 Idempotency-Key는 10분간 같은 응답</td><td>정상 0.04~0.1초 acked. ack 없음 2.0초 state_confirmed. 늦은 ack(12초): 2.0초 state_confirmed, 보낸 명령 1개, 상태 뒤집힘 0. 기기 끊김 10.0초 failed</td></tr>
+</table>
+<ul>
+  <li><b>MQTT 세션 유지:</b> 고정 client_id와 <code>clean_session=False</code>. 앱 재시작 중의 QoS 1 메시지(문 · 환풍기 · status)는 브로커가 보관했다가 전달합니다. QoS 0은 보관이 일정하지 않았습니다(시험 8회 중 3회만 전부 보관, 원인 미확인).</li>
+  <li><b>토픽의 방 이름:</b> 기기는 기기 ID로만 구분하고 방은 status 토픽의 값을 씁니다. 데이터 토픽의 방 이름이 틀려도 유령 기기가 생기지 않고 메시지는 그대로 저장합니다.</li>
+  <li><b>알고 있는 한계:</b> 시뮬레이터가 재시작해 seq가 0부터 다시 오면 예전 seq와 겹친 새 메시지를 중복으로 버립니다. failed는 "실행 안 됨"이 아니라 "확인 못 함"입니다.</li>
+</ul>
+
+<h2>3. 설계 선택</h2>
+
+<div class="choice"><h3>3-1. 명령 확인: ack 2초 대기 뒤 기기 상태로 확인, 재전송 없음</h3>
+<ul>
+  <li><b>버린 대안:</b> ack가 없으면 다시 보내기. ack를 15초 가까이 기다리기.</li>
+  <li><b>이유:</b> 환풍기는 명령을 받으면 0.05초 안에 측정값을 한 번 보내고 다음 보고는 30초 뒤입니다. 그래서 대기함을 발송 전에 만들어 그 한 번을 놓치지 않습니다. ack가 9~13초 늦는 경우에도 측정값으로 2초에 확인되고, 다시 보내지 않으니 상태가 두 번 뒤집히지 않습니다.</li>
+  <li><b>대가:</b> ack와 측정값이 둘 다 유실되면 실행된 명령도 failed로 응답합니다. 다음 정기 보고(30초)에 화면 상태는 맞춰집니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-2. 기기 상태: 사실 두 개(last_status, last_seen)를 따로 저장하고 상태는 계산</h3>
+<ul>
+  <li><b>버린 대안:</b> 데이터가 오면 상태를 online으로 바꾸기.</li>
+  <li><b>이유:</b> 계약 3절의 순서와 1:1로 맞습니다. offline 뒤에 늦게 도착한 데이터가 offline을 풀지 않고, 복귀는 status online으로만 합니다. stale 기준 시각에 앱 시작 시각과 online 복귀 시각을 넣어, 앱이 꺼져 있던 시간과 기기가 끊겨 있던 시간을 기기 탓으로 돌리지 않습니다.</li>
+  <li><b>근거 실측:</b> 복귀 시각을 넣기 전에는 끊겼다 돌아온 기기가 첫 데이터까지 7.8초 동안 stale로 표시됐습니다.</li>
+  <li><b>대가:</b> 앱 시작 직후에는 진짜 stale 기기의 감지가 최대 30초(vent 90초) 늦습니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-3. 실시간 전달: SSE, 인증은 <code>?token=</code> 쿼리</h3>
+<ul>
+  <li><b>버린 대안:</b> WebSocket. 접속할 때만 토큰 검증.</li>
+  <li><b>이유:</b> 계약이 SSE이고 대시보드는 서버 → 브라우저 한 방향이면 충분합니다. 브라우저의 EventSource는 헤더를 붙일 수 없어 쿼리로 받습니다.</li>
+  <li><b>대가와 대책:</b> 토큰이 주소에 실리므로 접속 로그에서 <code>token=***</code>로 가립니다. 만료 시각이 되면 서버가 연결을 끝냅니다(만료 6초 토큰: 5.3초 뒤 종료, 재접속 401).</li>
+  <li><b>그 밖:</b> 접속마다 1,000칸 대기열, 가득 차면 그 접속만 끊음. 동시 접속 한도 50(80개 동시 접속 → 200이 50개, 503이 30개). imu는 기기당 1초에 1건만 전송하고 저장은 전부 함. 5초마다 ping. 실측 지연 중앙 4ms.</li>
+</ul></div>
+
+<div class="choice"><h3>3-4. 시각 기준: 모든 판단을 서버 수신 시각(received_at)으로</h3>
+<ul>
+  <li><b>버린 대안:</b> 기기가 적은 ts 기준. ts와 수신 시각의 차이가 크면 버리기.</li>
+  <li><b>이유:</b> 기기 시계는 틀릴 수 있습니다. 시계 어긋남 고장에서 ts만 3,600초 틀어지고 수신 시각은 5초 간격 그대로였습니다. ts로 걸렀다면 그 메시지가 조회 범위에서 사라집니다.</li>
+  <li><b>대가:</b> 앱이 꺼진 동안 브로커가 보관했던 메시지에는 실제보다 늦은 시각이 찍힙니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-5. 입력 검증: 키트의 규칙 파일과 같은 판정</h3>
+<ul>
+  <li><b>버린 대안:</b> 계약 문구만으로 판정.</li>
+  <li><b>이유:</b> 더 엄격하면 정상 메시지를 버려 저장률이 떨어지고, 더 느슨하면 잘못된 값을 저장합니다. 계약 문구와 규칙이 다른 곳이 두 군데(imu 샘플 값 개수, vent power 범위) 있지만 시뮬레이터가 실제로 보내는 메시지에서는 결과가 같습니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-6. MQTT 세션 유지 (clean_session=False)</h3>
+<ul>
+  <li><b>버린 대안:</b> 기본값(clean session).</li>
+  <li><b>이유:</b> 재시작 0.37초 사이에 문 열림 한 건을 놓치면 문 상태가 틀리고 문 열림 경보도 사라집니다.</li>
+  <li><b>대가:</b> QoS 1 재전송으로 같은 메시지가 다시 올 수 있어 UNIQUE 제약으로 막습니다. 같은 client_id의 앱은 하나만 붙을 수 있습니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-7. JWT 서명 키: 환경 변수 → 볼륨의 파일 → 없으면 무작위 생성 후 파일에 저장</h3>
+<ul>
+  <li><b>버린 대안:</b> 켤 때마다 새 무작위 키. 코드나 compose에 기본값.</li>
+  <li><b>이유:</b> 켤 때마다 새 키면 앱이 재시작할 때 발급된 토큰이 전부 401이 됩니다. 키는 <code>appdata</code> 볼륨에만 있어 저장소에 들어가지 않습니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-8. DB: SQLite, 측정값은 JSON 그대로 한 칸</h3>
+<ul>
+  <li><b>버린 대안:</b> PostgreSQL 컨테이너. 값마다 칸 나누기.</li>
+  <li><b>이유:</b> 쓰는 주체가 앱 하나이고 초당 수 건 수준입니다. 컨테이너 · 비밀번호 · 포트가 늘지 않습니다. 기기마다 데이터 모양이 다르고 계약이 "받은 그대로 반환"을 요구합니다. 값 기준 판정은 수신 순간 메모리에서 합니다.</li>
+  <li><b>실측:</b> imu 10,000건 한 페이지 조회 172ms.</li>
+</ul></div>
+
+<div class="choice"><h3>3-9. 조회 페이지: 커서 = 앞 페이지의 마지막 seq</h3>
+<ul>
+  <li><b>버린 대안:</b> OFFSET으로 건너뛰기.</li>
+  <li><b>이유:</b> (device_id, seq) 색인을 그대로 타고, 조회 도중 새 메시지가 저장돼도 빠지거나 겹치지 않습니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-10. prefix: 앱이 학번으로 직접 계산</h3>
+<ul>
+  <li><b>버린 대안:</b> compose에 prefix 환경 변수를 따로 두기.</li>
+  <li><b>이유:</b> 학번과 prefix를 둘 다 맞춰야 하면 하나만 바꿨을 때 메시지를 하나도 받지 못합니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-11. 그 밖: 리버스 프록시 없음, 데이터는 지우지 않음</h3>
+<ul>
+  <li>프록시는 점수와 무관하고 SSE 버퍼링 문제만 늘립니다. 데이터는 계약상 마지막 15초를 뺀 전부가 조회돼야 하고 지금 규모는 SQLite로 충분합니다.</li>
+</ul></div>
+
+<div class="choice"><h3>3-12. 대시보드</h3>
+<ul>
+  <li><b>구조:</b> 정적 파일 네 개, 빌드 도구와 외부 라이브러리 없음. 같은 앱이 내보내므로 CORS가 필요 없습니다.</li>
+  <li><b>하드코딩 없음:</b> 방과 기기는 <code>/devices</code> 응답으로 만듭니다. 서버에서 온 글자는 textContent로만 넣습니다.</li>
+  <li><b>권한:</b> 환풍기 단추는 manager일 때만 만들고, 서버도 viewer의 명령은 403입니다.</li>
+  <li><b>경보 색:</b> 서버는 구간 시작에 경보를 한 번만 보내므로, 줄의 색은 값이 기준 위인 동안 유지합니다(급증 75초 주입: 75.7초 유지. 고치기 전에는 31초에 꺼짐).</li>
+  <li><b>재접속:</b> SSE가 다시 붙으면 조회 API로 현재 값을 다시 읽어 끊긴 동안을 메웁니다.</li>
+</ul></div>
+
+<h2>4. 리포트 해석</h2>
+<table>
+  <tr><th style="width:22%">시점</th><th style="width:12%">합계</th><th>내용</th></tr>
+  <tr><td>10단계 (REST까지)</td><td>59 / 70</td><td>SSE 3점, 제어 8점이 빠짐. 둘 다 아직 만들지 않은 기능</td></tr>
+  <tr><td>11단계 (명령)</td><td>67 / 70</td><td>제어 10점 확보. SSE 3점만 남음</td></tr>
+  <tr><td>12단계 이후</td><td>70 / 70</td><td>public 2회(작업 폴더 사본, GitHub에서 새로 clone한 사본), hidden 3회(비밀 값 · 시드 각각 다름) 모두 70</td></tr>
+</table>
+<h3>가장 낮았던 항목 두 개</h3>
+<ul>
+  <li><b>제어 (2 / 10):</b> 원인은 명령 경로가 없어 404였던 것입니다. 구현하면서 "ack 없음"과 "늦은 ack"가 같은 방법(측정값의 state와 last_cmd)으로 확인되도록 했고, 대기함을 발송 전에 만드는 순서가 핵심이었습니다. 지금은 정상 0.1초 acked, ack 없음 · 늦은 ack 2.0초 state_confirmed입니다.</li>
+  <li><b>SSE (0 / 3):</b> 원인은 미구현입니다. 구현 뒤 검토에서 결함 5건을 찾아 고쳤습니다(접속 로그에 토큰이 남음, 접속 한도 경합, 종료 때 3초 대기 등). 지금은 지연 p95 0.00~0.01초입니다.</li>
+</ul>
+<h3>점수에 드러나지 않는 것</h3>
+<ul>
+  <li>stale 탐지가 26~30초로 기준 30초에 붙어 있습니다. 0.5초 주기 점검이라 정상 범위이고 5회 모두 만점이었습니다.</li>
+  <li>QoS 0 메시지는 앱이 꺼져 있는 동안 일부만 보관됩니다. 채점은 앱을 재시작하지 않아 점수에는 영향이 없습니다.</li>
+</ul>
+<h3>운영 환경이라면 달라져야 할 것</h3>
+<ul>
+  <li>compose의 계정 기본값은 채점용 테스트 값입니다. 운영에서는 기본값을 없애고 비밀 저장소에서 주입하며, 기기마다 브로커 계정을 따로 둡니다.</li>
+  <li>MQTT는 TLS(8883), 웹은 HTTPS로 받습니다. 토큰을 주소에 싣지 않도록 SSE 인증을 쿠키나 짧은 일회용 표로 바꿉니다.</li>
+  <li>데이터 보관 기간과 백업을 정하고, 기기 수가 늘면 SQLite를 별도 DB로 옮깁니다.</li>
+</ul>
+
+<!-- 부록: 실행 화면 캡처 8장. docs/captures/01.png ~ 08.png -->
+<h2 class="page">부록. 실행 화면</h2>
+<figure><img src="captures/01.png" alt=""><figcaption><b>1</b><code>docker compose ps</code>: 컨테이너 세 개가 실행 중이고 공개 포트는 8000 하나</figcaption></figure>
+<figure><img src="captures/02.png" alt=""><figcaption><b>2</b><code>docker compose logs sim</code>: 시뮬레이터 시작 화면, prefix <code>inu/s105f</code>와 기기 12대</figcaption></figure>
+<figure><img src="captures/03.png" alt=""><figcaption><b>3</b>대시보드 기본 화면: 방 3개, 기기 12대, 위 막대의 prefix</figcaption></figure>
+<figure><img src="captures/04.png" alt=""><figcaption><b>4</b>경보가 뜬 대시보드: 급증 주입 뒤 경보 표, 알림 카드, 기기 줄의 색</figcaption></figure>
+<figure><img src="captures/05.png" alt=""><figcaption><b>5</b>고장에 반응한 대시보드: 끊김(offline)과 멈춤(stale) 표시</figcaption></figure>
+<figure><img src="captures/06a.png" alt=""><figcaption><b>6a</b>환기장치 제어, manager 명령 전: vent-01 줄에 단추가 있음</figcaption></figure>
+<figure><img src="captures/06b.png" alt=""><figcaption><b>6b</b>환기장치 제어, manager 명령 후: "적용됨"과 바뀐 상태</figcaption></figure>
+<figure><img src="captures/06c.png" alt=""><figcaption><b>6c</b>환기장치 제어, viewer: 같은 상태가 보이지만 단추가 없음</figcaption></figure>
+<figure><img src="captures/07.png" alt=""><figcaption><b>7</b>브로커 보안 확인: 익명 접속 거부, bridge 계정의 센서 토픽 발행 거부</figcaption></figure>
+<figure><img src="captures/08.png" alt=""><figcaption><b>8</b>공개 채점 리포트의 영역별 점수표</figcaption></figure>
+
+</body>
+</html>
