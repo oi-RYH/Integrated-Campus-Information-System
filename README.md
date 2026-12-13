@@ -8,7 +8,23 @@
 
 ## 실행 방법
 
+필요한 것은 Docker(Compose 포함)뿐이다. `.env` 없이도 뜬다.
+
+```bash
+git clone https://github.com/oi-RYH/Integrated-Campus-Information-System.git
+cd Integrated-Campus-Information-System
+docker compose up -d --build
 ```
+
+- 웹 화면: <http://localhost:8000> — 계정 `viewer`(조회) · `manager`(조회 + 환기장치 제어)
+- API: `http://localhost:8000/api/v1` — 기동 확인은 `curl http://localhost:8000/api/v1/health`
+- 비밀번호 기본값은 `compose.yaml`에 있고 `grading.json`의 `accounts`와 같다. 바꾸려면 `cp .env.example .env` 후 값을 고친다.
+- 호스트에 여는 포트는 8000 하나다. 브로커(mosquitto)와 시뮬레이터는 내부 네트워크에만 있다.
+
+```bash
+docker compose logs -f app    # 앱 로그
+docker compose down           # 종료 (데이터 유지)
+docker compose down -v        # 종료 + 저장 데이터 삭제
 ```
 
 ---
